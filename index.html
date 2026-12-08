@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="dark light">
+  <title>Flesh &amp; Blood — Classic Constructed Single Player</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-emblem" aria-hidden="true">⚔</span>
+        <div>
+          <h1 class="brand-title">Flesh &amp; Blood</h1>
+          <p class="brand-sub">Classic Constructed · Single Player</p>
+        </div>
+      </div>
+
+      <div class="match-status" id="match-status" aria-live="polite">
+        <span class="status-pill" id="turn-pill">Turn 1</span>
+        <span class="status-pill status-phase" id="phase-pill">Action Phase</span>
+      </div>
+
+      <div class="topbar-controls">
+        <label class="speed-control" for="ai-speed">
+          <span>AI Speed</span>
+          <select id="ai-speed">
+            <option value="650" selected>Normal</option>
+            <option value="250">Fast</option>
+            <option value="20">Instant</option>
+          </select>
+        </label>
+        <button type="button" class="btn btn-primary" id="open-fabrary-btn">Import from Fabrary</button>
+        <button type="button" class="btn btn-secondary" id="open-setup-btn">Match &amp; Decks</button>
+        <button type="button" class="btn btn-ghost" id="open-rules-btn">Rules</button>
+      </div>
+    </header>
+
+    <main class="tabletop">
+      <div class="board-column">
+        <!-- OPPONENT ZONE -->
+        <section class="player-zone opponent-zone" aria-label="Computer Opponent Board">
+          <div class="zone-identity">
+            <div id="opp-hero-slot" class="hero-slot"></div>
+            <div id="opp-arena-gear" class="gear-grid" aria-label="Opponent Weapons and Equipment"></div>
+          </div>
+
+          <div class="opponent-center">
+            <div id="opp-hand" class="opp-hand" aria-label="Opponent Hand"></div>
+            <div class="zone-piles" id="opp-piles"></div>
+          </div>
+        </section>
+
+        <!-- CENTER ARENA: COMBAT CHAIN & ACTION PROMPT -->
+        <section class="arena-center" aria-label="Combat Chain and Controls">
+          <div id="combat-chain-panel" class="combat-chain-panel"></div>
+          <div id="action-prompt-bar" class="action-prompt-bar" aria-live="polite"></div>
+        </section>
+
+        <!-- HUMAN PLAYER ZONE -->
+        <section class="player-zone human-zone" aria-label="Your Board">
+          <div class="zone-identity">
+            <div id="player-hero-slot" class="hero-slot"></div>
+            <div id="player-arena-gear" class="gear-grid" aria-label="Your Weapons and Equipment"></div>
+          </div>
+
+          <div class="player-right">
+            <div class="player-meta-row">
+              <div id="player-counters" class="player-counters"></div>
+              <div id="player-piles" class="zone-piles"></div>
+            </div>
+            <div id="player-hand" class="player-hand" aria-label="Your Hand"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- RIGHT SIDEBAR: INSPECTOR PREVIEW + COMBAT LOG -->
+      <aside class="sidebar" aria-label="Card Preview and Combat Log">
+        <section class="preview-box" aria-label="Hovered Card Preview">
+          <h2 class="sidebar-heading">Card Preview</h2>
+          <div id="hover-preview" class="hover-preview">
+            <p class="muted-note">Hover or focus any card, weapon, equipment, or hero to inspect its rules and stats.</p>
+          </div>
+        </section>
+
+        <section class="log-box" aria-label="Combat Log">
+          <h2 class="sidebar-heading">Combat Log</h2>
+          <ol id="combat-log" class="combat-log"></ol>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- MATCH SETUP MODAL -->
+  <dialog id="setup-dialog" class="modal modal-wide" closedby="any" aria-labelledby="setup-dialog-title">
+    <div class="modal-header">
+      <h1 id="setup-dialog-title">Match Setup &amp; Deck Library</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close setup dialog">✕</button>
+      </form>
+    </div>
+
+    <div class="modal-body setup-grid">
+      <section class="setup-column">
+        <h2>Start Classic Constructed Match</h2>
+        <div class="field-group">
+          <label for="player-deck-select">Your Deck</label>
+          <select id="player-deck-select"></select>
+          <p id="player-deck-desc" class="field-hint"></p>
+          <div id="player-deck-loadout" class="deck-loadout-strip"></div>
+        </div>
+
+        <div class="field-group">
+          <label for="ai-deck-select">Computer Opponent Deck</label>
+          <select id="ai-deck-select"></select>
+          <p id="ai-deck-desc" class="field-hint"></p>
+          <div id="ai-deck-loadout" class="deck-loadout-strip"></div>
+        </div>
+
+        <div class="field-group">
+          <label for="first-player-select">Turn Order</label>
+          <select id="first-player-select">
+            <option value="random">Random Coin Flip</option>
+            <option value="0">You Go First</option>
+            <option value="1">Computer Goes First</option>
+          </select>
+        </div>
+
+        <div class="setup-actions">
+          <button type="button" class="btn btn-primary" id="start-match-btn">Start New Match</button>
+          <button type="button" class="btn btn-secondary" id="setup-to-fabrary-btn">+ Import Deck from Fabrary</button>
+        </div>
+      </section>
+
+      <section class="setup-column">
+        <h2>Saved Fabrary &amp; Custom Decks</h2>
+        <p class="field-hint">
+          Imported decks are saved in your browser so you can pilot them yourself or assign them to the Computer AI opponent.
+        </p>
+        <div id="custom-decks-list-wrap" class="custom-decks-wrap" hidden>
+          <ul id="custom-decks-list" class="custom-decks-list"></ul>
+        </div>
+        <p id="no-custom-decks-note" class="muted-note">No custom decks saved yet. Click "+ Import Deck from Fabrary" to add one.</p>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- DEDICATED FABRARY DECK IMPORTER MODAL -->
+  <dialog id="fabrary-dialog" class="modal modal-wide" closedby="any" aria-labelledby="fabrary-dialog-title">
+    <div class="modal-header">
+      <h1 id="fabrary-dialog-title">Import Deck from Fabrary</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close Fabrary importer">✕</button>
+      </form>
+    </div>
+
+    <div class="modal-body setup-grid">
+      <section class="setup-column">
+        <h2>1. Load from Fabrary</h2>
+        <p class="field-hint">
+          On <strong>fabrary.net</strong>, open any deck and click <strong>Share / Export &rarr; Copy Decklist</strong> (or Export to GEM / CSV / JSON), or paste a Fabrary deck URL below.
+        </p>
+
+        <div class="field-group">
+          <label for="fabrary-url-input">Fabrary Deck Link (Optional)</label>
+          <div class="url-fetch-row">
+            <input
+              type="url"
+              id="fabrary-url-input"
+              class="text-input"
+              placeholder="https://fabrary.net/decks/01..."
+            >
+            <button type="button" class="btn btn-secondary" id="fetch-fabrary-url-btn">Fetch URL</button>
+          </div>
+        </div>
+
+        <div class="import-toolbar">
+          <button type="button" class="btn btn-emerald btn-sm" id="paste-clipboard-btn">Paste from Clipboard</button>
+          <label class="btn btn-secondary btn-sm file-upload-label">
+            Upload .txt / .json / .csv
+            <input type="file" id="fabrary-file-input" accept=".txt,.json,.csv" hidden>
+          </label>
+          <button type="button" class="btn btn-secondary btn-sm" id="load-sample-fabrary-btn">Load Sample Fabrary List</button>
+        </div>
+
+        <textarea
+          id="fabrary-input"
+          class="fabrary-textarea"
+          rows="11"
+          placeholder="1 Katsu, the Wanderer (1)&#10;&#10;-- Equipment &amp; Weapons --&#10;2 Harmonized Kodachi (1)&#10;...&#10;&#10;-- Deck --&#10;3 Command and Conquer (1)"
+          aria-label="Fabrary decklist input"
+        ></textarea>
+
+        <div class="field-group">
+          <label for="fabrary-deck-name-input">Deck Name</label>
+          <input
+            type="text"
+            id="fabrary-deck-name-input"
+            class="text-input"
+            placeholder="Auto-detected from list or Hero..."
+          >
+        </div>
+
+        <div class="import-actions">
+          <button type="button" class="btn btn-secondary" id="parse-fabrary-btn">Parse &amp; Preview</button>
+          <button type="button" class="btn btn-primary" id="play-fabrary-player-btn" disabled>Play Now (Your Deck)</button>
+          <button type="button" class="btn btn-secondary" id="play-fabrary-ai-btn" disabled>Play vs AI</button>
+          <button type="button" class="btn btn-ghost" id="save-fabrary-btn" disabled>Save Only</button>
+        </div>
+      </section>
+
+      <section class="setup-column">
+        <h2>2. Deck Preview &amp; CC Legality</h2>
+        <div id="import-result" class="import-result" aria-live="polite">
+          <p class="muted-note">Paste a Fabrary decklist or click "Load Sample Fabrary List" to preview cards, pitch ratio, and Classic Constructed legality.</p>
+        </div>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- CARD INSPECTOR MODAL -->
+  <dialog id="inspect-dialog" class="modal modal-inspector" closedby="any" aria-labelledby="inspect-dialog-title">
+    <div class="modal-header">
+      <h1 id="inspect-dialog-title">Card Details</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close card inspector">✕</button>
+      </form>
+    </div>
+    <div id="inspect-dialog-body" class="modal-body"></div>
+  </dialog>
+
+  <!-- ZONE PILE MODAL (GRAVEYARD / PITCH) -->
+  <dialog id="zone-dialog" class="modal modal-wide" closedby="any" aria-labelledby="zone-dialog-title">
+    <div class="modal-header">
+      <h1 id="zone-dialog-title">Zone Cards</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close zone viewer">✕</button>
+      </form>
+    </div>
+    <div id="zone-dialog-body" class="modal-body zone-card-grid"></div>
+  </dialog>
+
+  <!-- RULES QUICK REFERENCE MODAL -->
+  <dialog id="rules-dialog" class="modal modal-wide" closedby="any" aria-labelledby="rules-dialog-title">
+    <div class="modal-header">
+      <h1 id="rules-dialog-title">Classic Constructed Rules Reference</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close rules dialog">✕</button>
+      </form>
+    </div>
+    <div class="modal-body rules-prose">
+      <div class="rules-grid">
+        <article>
+          <h2>Pitch &amp; Resources</h2>
+          <ul>
+            <li><strong>Red (1):</strong> Pitches for <strong>1</strong> resource.</li>
+            <li><strong>Yellow (2):</strong> Pitches for <strong>2</strong> resources.</li>
+            <li><strong>Blue (3):</strong> Pitches for <strong>3</strong> resources.</li>
+            <li>When playing a card/ability whose cost exceeds your floating resources, click cards in your hand to pitch them. Excess resources stay floating until End of Turn; pitched cards go to the bottom of your deck at End Phase.</li>
+          </ul>
+        </article>
+        <article>
+          <h2>Turn Structure &amp; Turn 1 Rule</h2>
+          <ul>
+            <li><strong>Start Phase:</strong> Gain 1 Action Point (AP). Tunic gains 1 counter (max 3).</li>
+            <li><strong>Action Phase:</strong> Play Attack/Non-Attack Actions or activate Weapons/Equipment. Attacks with <em>Go Again</em> grant +1 AP at resolution.</li>
+            <li><strong>End Phase:</strong> Pitched cards return to deck bottom. You may put 1 card from hand into an empty Arsenal. Active player draws up to Intellect (4). <strong>On Turn 1 only, both players draw up to Intellect!</strong></li>
+          </ul>
+        </article>
+        <article>
+          <h2>Combat Chain</h2>
+          <ul>
+            <li><strong>Defend Step:</strong> Block with non-Defense-Reaction cards from hand or Equipment. (<em>Dominate</em> limits hand blocks to 1 card.)</li>
+            <li><strong>Reaction Step:</strong> Players alternate playing Attack Reactions and Defense Reactions (or passing). Two consecutive passes resolve damage.</li>
+            <li><strong>Damage &amp; Resolution:</strong> Net Damage = Attack &minus; Defense. Hits trigger on-hit effects (<em>Crush</em> triggers at 4+ damage).</li>
+          </ul>
+        </article>
+        <article>
+          <h2>Key Equipment &amp; Keywords</h2>
+          <ul>
+            <li><strong>Battleworn:</strong> Gets a &minus;1 defense counter when chain closes.</li>
+            <li><strong>Blade Break:</strong> Destroyed when chain closes after defending.</li>
+            <li><strong>Combo:</strong> Bonus effect if the named card was the previous link on the chain.</li>
+            <li><strong>Reprise:</strong> Bonus effect if defender blocked with at least 1 card from hand.</li>
+            <li><strong>Arcane Barrier X:</strong> Pay resources to prevent incoming Arcane damage (such as Runechants).</li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- GAME OVER MODAL -->
+  <dialog id="gameover-dialog" class="modal modal-compact" closedby="any" aria-labelledby="gameover-title">
+    <div class="modal-header">
+      <h1 id="gameover-title">Match Complete</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close match complete dialog">✕</button>
+      </form>
+    </div>
+    <div id="gameover-body" class="modal-body gameover-body"></div>
+  </dialog>
+
+  <script type="module" src="src/ui/app.js"></script>
+</body>
+</html>
