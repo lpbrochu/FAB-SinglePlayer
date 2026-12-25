@@ -68,6 +68,9 @@ function createPlayerState(deckObj, playerIndex, rng) {
     seismicSurges: 0,
     courageTokens: 0,
     quickenTokens: 0,
+    agilityTokens: 0,
+    mightTokens: 0,
+    vigorTokens: 0,
     // Turn-scoped tracking
     turnFlags: createFreshTurnFlags(),
     // Cross-turn lingering effects applied to this player
@@ -115,6 +118,8 @@ function createFreshTurnFlags() {
     nextBlueAttackBuff: { power: 0, goAgain: false },
     grantNextLowAttackGoAgain: false,
     azaleaUsedThisTurn: false,
+    agilityGoAgainPending: false,
+    mightBonusPending: 0,
   };
 }
 
@@ -259,6 +264,23 @@ function beginTurnStartPhase(state, playerIndex, { isTurnOne = false } = {}) {
     p.nextTurnEffects.weakenNextAttack = 0;
   }
 
+  // Trigger start-of-turn Aura tokens (Agility, Might, Vigor) created from Clash / effects
+  if (p.agilityTokens > 0) {
+    p.turnFlags.agilityGoAgainPending = true;
+    p.agilityTokens = 0;
+    addLog(state, `${p.name}'s Agility token popped: next attack this turn gains Go Again!`, 'trigger');
+  }
+  if (p.mightTokens > 0) {
+    p.turnFlags.mightBonusPending += p.mightTokens;
+    addLog(state, `${p.name}'s Might token(s) popped: next attack this turn gains +${p.mightTokens} Power!`, 'trigger');
+    p.mightTokens = 0;
+  }
+  if (p.vigorTokens > 0) {
+    p.resources += p.vigorTokens;
+    addLog(state, `${p.name}'s Vigor token(s) popped: gained +${p.vigorTokens} Resource!`, 'trigger');
+    p.vigorTokens = 0;
+  }
+
   for (const w of p.weapons) {
     w.usedThisTurn = 0;
     w.extraSwings = 0;
@@ -278,6 +300,76 @@ function beginTurnStartPhase(state, playerIndex, { isTurnOne = false } = {}) {
 // =========================================================================
 // CARD STAT & LEGALITY HELPERS
 // =========================================================================
+
+export function getCardPowerOutsideChain(state, playerIndex, cardInst) {
+  const def = getCardDef(state, cardInst);
+  if (!def || def.power == null) return 0;
+  let power = def.power;
+  const owner = state.players[playerIndex];
+  const heroDef = owner ? getCardDef(state, owner.hero) : null;
+  if (heroDef?.effects?.kayoPowerBonus && def.type === 'Action' && def.subtypes?.includes('Attack')) {
+    power += heroDef.effects.kayoPowerBonus;
+  }
+  return power;
+}
+
+function awardClashToken(state, winnerIndex, rewardType, sourceName) {
+  const winner = state.players[winnerIndex];
+  if (rewardType === 'agility') {
+    winner.agilityTokens = (winner.agilityTokens || 0) + 1;
+    addLog(state, `Clash (${sourceName}): ${winner.name} wins and creates an Agility token!`, 'trigger');
+  } else if (rewardType === 'might') {
+    winner.mightTokens = (winner.mightTokens || 0) + 1;
+    addLog(state, `Clash (${sourceName}): ${winner.name} wins and creates a Might token!`, 'trigger');
+  } else if (rewardType === 'vigor') {
+    winner.vigorTokens = (winner.vigorTokens || 0) + 1;
+    addLog(state, `Clash (${sourceName}): ${winner.name} wins and creates a Vigor token!`, 'trigger');
+  } else if (rewardType === 'seismic_surge') {
+    winner.seismicSurges = (winner.seismicSurges || 0) + 1;
+    addLog(state, `Clash (${sourceName}): ${winner.name} wins and creates a Seismic Surge token!`, 'trigger');
+  }
+}
+
+function resolveClash(state, initiatorIndex, sourceName, rewardType, attackCard = null) {
+  const oppIndex = 1 - initiatorIndex;
+  const pA = state.players[initiatorIndex];
+  const pB = state.players[oppIndex];
+  const cardA = pA.deck[0] || null;
+  const cardB = pB.deck[0] || null;
+  const defA = cardA ? getCardDef(state, cardA) : null;
+  const defB = cardB ? getCardDef(state, cardB) : null;
+  const pwrA = cardA ? getCardPowerOutsideChain(state, initiatorIndex, cardA) : 0;
+  const pwrB = cardB ? getCardPowerOutsideChain(state, oppIndex, cardB) : 0;
+
+  const labelA = defA ? `${defA.name} (${pwrA} Power)` : 'no card (0)';
+  const labelB = defB ? `${defB.name} (${pwrB} Power)` : 'no card (0)';
+  addLog(
+    state,
+    `CLASH (${sourceName})! ${pA.name} reveals ${labelA} vs ${pB.name}'s ${labelB}.`,
+    'trigger'
+  );
+
+  if (pwrA === pwrB) {
+    addLog(state, `Clash (${sourceName}) is a tie — no winner.`, 'info');
+    return null;
+  }
+
+  const winnerIndex = pwrA > pwrB ? initiatorIndex : oppIndex;
+  if (rewardType === 'grindstone') {
+    if (winnerIndex === initiatorIndex && pB.deck.length > 0) {
+      const milled = pB.deck.shift();
+      pB.graveyard.push(milled);
+      addLog(state, `Clash (${sourceName}): ${pA.name} wins — destroyed top card of ${pB.name}'s deck (${getCardDef(state, milled).name}).`, 'trigger');
+    } else if (winnerIndex === oppIndex && attackCard) {
+      attackCard.powerCounters = (attackCard.powerCounters || 0) - 1;
+      addLog(state, `Clash (${sourceName}): ${pB.name} wins — ${sourceName} gets a -1 power counter.`, 'trigger');
+    }
+    return winnerIndex;
+  }
+
+  awardClashToken(state, winnerIndex, rewardType, sourceName);
+  return winnerIndex;
+}
 
 export function getEffectiveDefense(state, playerIndex, cardInst) {
   const def = getCardDef(state, cardInst);
@@ -1591,6 +1683,18 @@ function declareAttack(state, attackerIndex, attackCard, chargeMeta = {}) {
   let crushDiscard = fx.crushDiscard || 0;
   let putIntoSoulOnHit = false;
 
+  // Consume Agility & Might aura tokens that popped at Start of Turn
+  if (atkPlayer.turnFlags.agilityGoAgainPending) {
+    hasGoAgain = true;
+    atkPlayer.turnFlags.agilityGoAgainPending = false;
+    addLog(state, `${atkPlayer.name} gained Go Again from Agility!`, 'trigger');
+  }
+  if (atkPlayer.turnFlags.mightBonusPending > 0) {
+    bonusPower += atkPlayer.turnFlags.mightBonusPending;
+    addLog(state, `${atkPlayer.name} gained +${atkPlayer.turnFlags.mightBonusPending} Power from Might!`, 'trigger');
+    atkPlayer.turnFlags.mightBonusPending = 0;
+  }
+
   // Consume Courage and Quicken tokens on attack
   if (atkPlayer.courageTokens > 0) {
     bonusPower += atkPlayer.courageTokens;
@@ -2004,6 +2108,31 @@ function handleSubmitDefend(state, defenderIndex, overrideStagedCards = null) {
     const names = link.defendingCards.map((d) => getCardDef(state, d.card).name).join(', ');
     const totals = computeLinkTotals(state, link);
     addLog(state, `${defender.name} defended with ${names} (${totals.defense} Defense).`, 'defend');
+
+    // Resolve "When this defends" triggers (Clash, Apex Bonebreaker, Battlefront Bastion)
+    const atkDef = getCardDef(state, link.attackCard);
+    const hasSixPlusHandDefender = link.defendingCards.some((d) => {
+      if (d.from !== 'hand') return false;
+      return getCardPowerOutsideChain(state, defenderIndex, d.card) >= 6;
+    });
+
+    for (const d of link.defendingCards) {
+      const defCard = getCardDef(state, d.card);
+      const fx = defCard?.effects || {};
+      if (fx.clashOnDefend) {
+        if (!fx.clashOnDefend.requiresGuardianAttack || atkDef?.class === 'Guardian') {
+          resolveClash(state, defenderIndex, defCard.name, fx.clashOnDefend.reward, link.attackCard);
+        }
+      }
+      if (fx.apexBonebreaker && hasSixPlusHandDefender) {
+        defender.mightTokens = (defender.mightTokens || 0) + 1;
+        addLog(state, `Apex Bonebreaker: defended together with a 6+ power card — created a Might token!`, 'trigger');
+      }
+      if (fx.battlefrontBastion && link.defendingCards.length === 1) {
+        link.bonusDefense = (link.bonusDefense || 0) + 1;
+        addLog(state, `Battlefront Bastion: defending alone — prevents 1 damage (+1 Defense)!`, 'trigger');
+      }
+    }
   } else {
     addLog(state, `${defender.name} declared no blocks.`, 'defend');
   }
@@ -2227,6 +2356,11 @@ function resolveCombatLinkDamage(state) {
       atkPlayer.turnFlags.nextBlueAttackBuff.power += 1;
       atkPlayer.turnFlags.nextBlueAttackBuff.goAgain = true;
       addLog(state, `Beckoning Mistblade hit: next Blue attack gains +1 Power and Go Again!`, 'trigger');
+    }
+
+    // Miller's Grindstone: Clash on hit
+    if (fx.clashOnHit) {
+      resolveClash(state, link.attackerIndex, atkDef.name, fx.clashOnHit.reward, link.attackCard);
     }
 
     // Galaxxi Black on hit: 1 Arcane damage

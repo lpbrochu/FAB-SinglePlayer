@@ -100,6 +100,9 @@ function normalizeRestoredPlayer(player, idx) {
     seismicSurges: 0,
     courageTokens: 0,
     quickenTokens: 0,
+    agilityTokens: 0,
+    mightTokens: 0,
+    vigorTokens: 0,
     ...player,
     turnFlags: {
       attacksThisTurn: 0,
@@ -136,6 +139,8 @@ function normalizeRestoredPlayer(player, idx) {
       nextBlueAttackBuff: { power: 0, goAgain: false },
       grantNextLowAttackGoAgain: false,
       azaleaUsedThisTurn: false,
+      agilityGoAgainPending: false,
+      mightBonusPending: 0,
       ...(player?.turnFlags || {}),
     },
     nextTurnEffects: {

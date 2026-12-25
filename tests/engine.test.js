@@ -737,3 +737,102 @@ test('Save & Restore compacts cardRegistry, manages slots & auto-save, exports/i
   assert.throws(() => restoreStateFromPayload('{not valid json'), /Invalid save file JSON/);
   assert.throws(() => restoreStateFromPayload({ state: { players: [] } }), /Invalid save file/);
 });
+
+test('Kayo Clash of Agility, +1 power outside combat chain, Battlefront Bastion, and Apex Bonebreaker defend triggers work', () => {
+  let state = createInitialGameState(ARMORY_DECKS.armory_kayo, PREBUILT_DECKS.ira_ninja, {
+    firstPlayer: 1, // Ira attacks Kayo
+    rng: makeDeterministicRng(42),
+  });
+
+  const clashId = Object.keys(ARMORY_DECKS.armory_kayo.customCards).find((k) => k.includes('clash_of_agility'));
+  const bastionId = Object.keys(ARMORY_DECKS.armory_kayo.customCards).find((k) => k.includes('battlefront_bastion'));
+  assert.ok(clashId && bastionId, 'Armory Kayo deck should contain Clash of Agility and Battlefront Bastion');
+
+  // Put a 5-power attack on top of Kayo's deck (Kayo +1 makes it 6!) and a 5-power attack on top of Ira's deck
+  state.players[0].deck.unshift({
+    uid: 'k_top',
+    defId: 'enlightened_strike_red', // base 5 power -> 6 with Kayo static!
+    owner: 0,
+    defenseCounters: 0,
+    powerCounters: 0,
+    energyCounters: 0,
+    usedThisTurn: 0,
+    extraSwings: 0,
+    destroyed: false,
+  });
+  state.players[1].deck.unshift({
+    uid: 'i_top',
+    defId: 'enlightened_strike_red', // base 5 power
+    owner: 1,
+    defenseCounters: 0,
+    powerCounters: 0,
+    energyCounters: 0,
+    usedThisTurn: 0,
+    extraSwings: 0,
+    destroyed: false,
+  });
+
+  // Ira attacks with a 0-cost attack
+  state.players[1].hand = [
+    { uid: 'i_atk', defId: 'wounding_blow_red', owner: 1, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  // Kayo defends with Clash of Agility
+  state.players[0].hand = [
+    { uid: 'k_clash', defId: clashId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'k_bast', defId: bastionId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+
+  state = applyAction(state, 1, { type: 'PLAY_ACTION_CARD', cardUid: 'i_atk', from: 'hand' });
+  assert.equal(state.step, 'DEFEND');
+
+  state = toggleDefendCard(state, 0, 'k_clash', 'hand');
+  state = applyAction(state, 0, { type: 'SUBMIT_DEFEND' });
+
+  // Kayo wins the Clash (6 vs 5) and creates an Agility token!
+  assert.equal(state.players[0].agilityTokens, 1);
+  assert.equal(state.players[1].agilityTokens, 0);
+  assert.ok(state.log.some((e) => e.message.includes('CLASH (Clash of Agility)')));
+
+  // Resolve combat and end Ira's turn -> Kayo's Agility token pops at start of Kayo's turn!
+  state = applyAction(state, 1, { type: 'PASS_REACTION' });
+  state = applyAction(state, 0, { type: 'PASS_REACTION' });
+  state = applyAction(state, 1, { type: 'END_TURN' });
+  assert.equal(state.turnPlayer, 0);
+  assert.equal(state.players[0].agilityTokens, 0);
+  assert.equal(state.players[0].turnFlags.agilityGoAgainPending, true);
+
+  // Also test Battlefront Bastion defending alone grants +1 bonusDefense
+  state = createInitialGameState(ARMORY_DECKS.armory_kayo, PREBUILT_DECKS.ira_ninja, {
+    firstPlayer: 1,
+    rng: makeDeterministicRng(43),
+  });
+  state.players[1].hand = [
+    { uid: 'i_atk2', defId: 'wounding_blow_red', owner: 1, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  state.players[0].hand = [
+    { uid: 'k_bast2', defId: bastionId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  state = applyAction(state, 1, { type: 'PLAY_ACTION_CARD', cardUid: 'i_atk2', from: 'hand' });
+  state = toggleDefendCard(state, 0, 'k_bast2', 'hand');
+  state = applyAction(state, 0, { type: 'SUBMIT_DEFEND' });
+  assert.equal(state.combatChain[0].bonusDefense, 1);
+
+  // Test Apex Bonebreaker defending together with a 6+ power card (enlightened_strike_red = 5 -> 6 with Kayo!)
+  let boneState = createInitialGameState(TUNED_CC_DECKS.kayo_brute, PREBUILT_DECKS.ira_ninja, {
+    firstPlayer: 1,
+    rng: makeDeterministicRng(44),
+  });
+  boneState.players[1].hand = [
+    { uid: 'i_atk3', defId: 'wounding_blow_red', owner: 1, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  boneState.players[0].hand = [
+    { uid: 'k_es', defId: 'enlightened_strike_red', owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  const apex = boneState.players[0].equipment.find((e) => e.defId.includes('apex_bonebreaker'));
+  assert.ok(apex, 'Kayo Brute deck should have Apex Bonebreaker');
+  boneState = applyAction(boneState, 1, { type: 'PLAY_ACTION_CARD', cardUid: 'i_atk3', from: 'hand' });
+  boneState = toggleDefendCard(boneState, 0, apex.uid, 'equipment');
+  boneState = toggleDefendCard(boneState, 0, 'k_es', 'hand');
+  boneState = applyAction(boneState, 0, { type: 'SUBMIT_DEFEND' });
+  assert.equal(boneState.players[0].mightTokens, 1);
+});

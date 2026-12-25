@@ -465,6 +465,24 @@ function renderOpponentZone() {
     im.textContent = `👁 Intimidated: ${opp.intimidated.length}`;
     oppPilesEl.append(im);
   }
+  if (opp.agilityTokens > 0) {
+    const ag = document.createElement('span');
+    ag.className = 'counter-badge counter-ap';
+    ag.textContent = `⚡ ${opp.agilityTokens} Agility`;
+    oppPilesEl.append(ag);
+  }
+  if (opp.mightTokens > 0) {
+    const mg = document.createElement('span');
+    mg.className = 'counter-badge counter-token';
+    mg.textContent = `💪 ${opp.mightTokens} Might`;
+    oppPilesEl.append(mg);
+  }
+  if (opp.vigorTokens > 0) {
+    const vg = document.createElement('span');
+    vg.className = 'counter-badge counter-res';
+    vg.textContent = `◈ ${opp.vigorTokens} Vigor`;
+    oppPilesEl.append(vg);
+  }
 }
 
 function renderHumanZone(humanLegal) {
@@ -574,6 +592,24 @@ function renderHumanZone(humanLegal) {
     qk.className = 'counter-badge counter-ap';
     qk.textContent = `⚡ ${me.quickenTokens} Quicken`;
     playerCountersEl.append(qk);
+  }
+  if (me.agilityTokens > 0) {
+    const ag = document.createElement('span');
+    ag.className = 'counter-badge counter-ap';
+    ag.textContent = `⚡ ${me.agilityTokens} Agility`;
+    playerCountersEl.append(ag);
+  }
+  if (me.mightTokens > 0) {
+    const mg = document.createElement('span');
+    mg.className = 'counter-badge counter-token';
+    mg.textContent = `💪 ${me.mightTokens} Might`;
+    playerCountersEl.append(mg);
+  }
+  if (me.vigorTokens > 0) {
+    const vg = document.createElement('span');
+    vg.className = 'counter-badge counter-res';
+    vg.textContent = `◈ ${me.vigorTokens} Vigor`;
+    playerCountersEl.append(vg);
   }
   if (me.turnFlags.ampArcane > 0) {
     const amp = document.createElement('span');

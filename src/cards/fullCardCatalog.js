@@ -137,6 +137,28 @@ function deriveEffectsFromCatalog(ptype, subtypes, keywords, text, name = '') {
     if (lowerName === 'rhinar, reckless rampage') {
       effects.rhinarHero = true;
     }
+    if (lowerName === 'kayo, armed and dangerous') {
+      effects.kayoPowerBonus = 1;
+    }
+  }
+
+  // ---- CLASH & DEFEND TRIGGERS ----
+  if (/when this defends(?: a guardian attack)?,\s*clash with the attacking hero/i.test(text)) {
+    const requiresGuardianAttack = /defends a guardian attack/i.test(text);
+    let reward = null;
+    if (/creates an agility token/i.test(text)) reward = 'agility';
+    else if (/creates a might token/i.test(text)) reward = 'might';
+    else if (/creates a vigor token/i.test(text)) reward = 'vigor';
+    else if (/creates a seismic surge token/i.test(text)) reward = 'seismic_surge';
+    if (reward) {
+      effects.clashOnDefend = { reward, requiresGuardianAttack };
+    }
+  }
+  if (lowerName === 'apex bonebreaker') {
+    effects.apexBonebreaker = true;
+  }
+  if (lowerName === 'battlefront bastion') {
+    effects.battlefrontBastion = true;
   }
 
   // ---- RANGER BOWS & ARROWS ----
@@ -236,6 +258,7 @@ function deriveEffectsFromCatalog(ptype, subtypes, keywords, text, name = '') {
     if (lowerName === 'obsidian fire vein') effects.obsidianFireVein = true;
     if (lowerName === 'luminaris') effects.luminarisWeapon = true;
     if (lowerName === 'storm of sandikai') effects.stormOfSandikai = true;
+    if (lowerName === "miller's grindstone") effects.clashOnHit = { reward: 'grindstone' };
   }
 
   // ---- BRUTE INTIMIDATE & RANDOM DISCARD ----
