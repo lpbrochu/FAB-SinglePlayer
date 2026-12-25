@@ -34,6 +34,7 @@
         </label>
         <button type="button" class="btn btn-primary" id="open-fabrary-btn">Import from Fabrary</button>
         <button type="button" class="btn btn-secondary" id="open-setup-btn">Match &amp; Decks</button>
+        <button type="button" class="btn btn-secondary" id="open-save-btn">Save / Load</button>
         <button type="button" class="btn btn-ghost" id="open-rules-btn">Rules</button>
       </div>
     </header>
@@ -143,6 +144,64 @@
           <ul id="custom-decks-list" class="custom-decks-list"></ul>
         </div>
         <p id="no-custom-decks-note" class="muted-note">No custom decks saved yet. Click "+ Import Deck from Fabrary" to add one.</p>
+      </section>
+    </div>
+  </dialog>
+
+  <!-- SAVE & RESTORE GAME MODAL -->
+  <dialog id="save-dialog" class="modal modal-wide" closedby="any" aria-labelledby="save-dialog-title">
+    <div class="modal-header">
+      <h1 id="save-dialog-title">Save &amp; Restore Game</h1>
+      <form method="dialog">
+        <button type="submit" class="btn btn-ghost btn-icon" aria-label="Close save and restore dialog">✕</button>
+      </form>
+    </div>
+
+    <div class="modal-body setup-grid">
+      <section class="setup-column">
+        <h2>Save Current Match</h2>
+        <div id="save-current-summary" class="save-current-card"></div>
+
+        <div class="field-group">
+          <label for="save-name-input">Save Slot Label</label>
+          <input
+            type="text"
+            id="save-name-input"
+            class="text-input"
+            placeholder="Turn 4 · Kayo vs Ser Boltyn..."
+            autofocus
+          >
+        </div>
+
+        <div class="setup-actions">
+          <button type="button" class="btn btn-primary" id="save-slot-btn">Save to Slot</button>
+          <button type="button" class="btn btn-secondary" id="export-save-btn">Export Save (.json)</button>
+        </div>
+
+        <div class="save-file-box">
+          <h2>Restore from Save File</h2>
+          <p class="field-hint">
+            Load a portable <code>.json</code> match file exported from any browser or device.
+          </p>
+          <div class="import-actions">
+            <label class="btn btn-emerald btn-sm file-upload-label">
+              Import &amp; Restore (.json)
+              <input type="file" id="import-save-file-input" accept=".json,application/json" hidden>
+            </label>
+          </div>
+        </div>
+
+        <p id="save-status-msg" class="save-status-msg" aria-live="polite"></p>
+      </section>
+
+      <section class="setup-column">
+        <h2>Saved Checkpoints &amp; Slots</h2>
+        <p class="field-hint">
+          Your active match is also auto-saved locally after every move so refreshing the page resumes right where you left off.
+        </p>
+        <div id="autosave-slot-wrap"></div>
+        <ul id="save-slots-list" class="save-slots-list"></ul>
+        <p id="no-saves-note" class="muted-note">No manual save slots yet. Click "Save to Slot" to bookmark a match state.</p>
       </section>
     </div>
   </dialog>

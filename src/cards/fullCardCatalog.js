@@ -23,14 +23,89 @@ for (const key of Object.keys(CATALOG)) {
   }
 }
 
-function deriveEffectsFromCatalog(ptype, subtypes, keywords, text) {
+function parseWeaponStatsFromCatalog(name, subtypes, catCost, catPower, text) {
+  const lowerName = (name || '').toLowerCase();
+  let cost = catCost ?? 0;
+  let power = catPower;
+
+  // Extract {r} activation cost from official weapon rules text
+  const actMatch = text.match(/(?:Once per Turn|Twice per Turn)?\s*(?:Action|Instant)\s*-\s*([^:]+):/i);
+  if (actMatch) {
+    const costClause = actMatch[1];
+    const rMatches = costClause.match(/\{r\}/gi);
+    if (rMatches) {
+      cost = rMatches.length;
+    } else if (/\b0\b/.test(costClause)) {
+      cost = 0;
+    }
+  }
+
+  // Steam-counter pistols (load for 1 resource + shoot) modeled cleanly as 1-cost 2-power attacks
+  if (lowerName === 'teklo plasma pistol' || lowerName === 'symbiosis shot') {
+    cost = 1;
+    power = power ?? 2;
+  }
+
+  // Illusionist scepters/scrolls that animate auras/dragons into attacks
+  if (
+    lowerName === 'luminaris' ||
+    lowerName === 'cosmo, scroll of ancestral tapestry' ||
+    lowerName === 'storm of sandikai'
+  ) {
+    cost = 1;
+    power = 2;
+  }
+
+  return { cost, power };
+}
+
+function deriveEffectsFromCatalog(ptype, subtypes, keywords, text, name = '') {
   const effects = {};
   const kwLower = keywords.map((k) => k.toLowerCase());
+  const lowerName = (name || '').toLowerCase();
 
   if (kwLower.includes('go again') || (ptype === 'Weapon' && /attack\.\s*go again/i.test(text))) {
     effects.goAgain = true;
   }
-  if (kwLower.includes('battleworn')) {
+  if (ptype === 'Weapon') {
+    if (/\bInstant\s*-/i.test(text) && !/\bAction\s*-/i.test(text)) {
+      effects.isInstantWeapon = true;
+    }
+    if (/\bTwice per Turn\b/i.test(text)) {
+      effects.twicePerTurn = true;
+    }
+  }
+  if (kwLower.includes('stealth')) {
+    effects.stealth = true;
+  }
+  for (const kw of kwLower) {
+    const pm = kw.match(/^piercing\s+(\d+)$/);
+    if (pm) effects.piercing = Number(pm[1]);
+    const am = kw.match(/^amp\s+(\d+)$/);
+    if (am) effects.ampArcane = Number(am[1]);
+  }
+
+  if (kwLower.includes('boost')) {
+    effects.boost = true;
+  }
+  const reqBoostN = text.match(/play (?:this|[a-z'\s]+) only if you've boosted (\d+) or more times this turn/i);
+  if (reqBoostN) {
+    effects.requiresBoostsThisTurn = Number(reqBoostN[1]);
+  } else if (/play (?:this|[a-z'\s]+) only if you've boosted this turn/i.test(text)) {
+    effects.requiresBoostsThisTurn = 1;
+  }
+  if (kwLower.includes('crank')) {
+    effects.crank = true;
+    effects.goAgain = true;
+  }
+  if (lowerName === 'boom grenade') {
+    effects.nextAttackClassBonus = { class: 'Mechanologist', power: 2 };
+  }
+  if (lowerName === 'high octane') {
+    effects.draw = 1;
+    effects.goAgain = true;
+  }
+  if (kwLower.includes('battleworn') || kwLower.includes('guardwell')) {
     effects.battleworn = true;
   }
   if (kwLower.includes('blade break')) {
@@ -45,21 +120,267 @@ function deriveEffectsFromCatalog(ptype, subtypes, keywords, text) {
     if (ab) effects.arcaneBarrier = Number(ab[1]);
   }
 
+  // ---- HERO PASSIVES & ABILITIES ----
+  if (ptype === 'Hero') {
+    if (/if you've charged this turn.*defended by an attack action card/i.test(text)) {
+      effects.boltynHero = true;
+    }
+    if (/first attack with stealth each turn gets go again/i.test(text)) {
+      effects.firstStealthGoAgain = true;
+    }
+    if (lowerName === 'azalea, ace in the hole') {
+      effects.azaleaHero = true;
+    }
+    if (lowerName === 'kassai of the golden sand') {
+      effects.kassaiHero = true;
+    }
+    if (lowerName === 'rhinar, reckless rampage') {
+      effects.rhinarHero = true;
+    }
+  }
+
+  // ---- RANGER BOWS & ARROWS ----
+  if (ptype === 'Weapon' && subtypes.includes('Bow')) {
+    effects.bowLoadArrow = true;
+    if (/draw a card/i.test(text)) effects.bowDrawOnLoad = 1;
+    if (/\+1\s*(?:\{p\}|power)/i.test(text)) effects.bowArrowPowerBonus = 1;
+    if (lowerName === 'voltaire, strike twice') effects.bowArrowGoAgain = true;
+    if (!effects.isInstantWeapon && /go again/i.test(text)) effects.goAgain = true;
+  }
+  if (lowerName === 'premeditate' || /^lace with /i.test(lowerName) || lowerName === 'read the glide path') {
+    effects.goAgain = true;
+    const pMatch = text.match(/arrow attack[^.]*gets \+(\d+)\s*(?:\{p\}|power)/i);
+    effects.nextArrowBuff = { power: pMatch ? Number(pMatch[1]) : 3 };
+  }
+
+  // ---- WIZARD AMP & SIGNATURE ARCANE ----
+  if (
+    lowerName === 'crucible of aetherweave' ||
+    lowerName === 'staff of verdant shoots' ||
+    lowerName === 'volzar, the lightning rod'
+  ) {
+    effects.ampArcane = Math.max(effects.ampArcane || 0, 1);
+    if (lowerName === 'staff of verdant shoots') effects.goAgain = true;
+  }
+  const nextArcPlus = text.match(
+    /next card you play this turn with an arcane damage effect,\s*instead deals that much arcane damage plus (\d+)/i
+  );
+  if (nextArcPlus && ptype !== 'Weapon') {
+    effects.ampArcane = (effects.ampArcane || 0) + Number(nextArcPlus[1]);
+  }
+  if (/instead deals that much arcane damage plus x,\s*where x is the damage/i.test(text)) {
+    effects.aetherFlareAmp = true;
+  }
+  if (lowerName === 'blazing aether') {
+    effects.blazingAether = true;
+  }
+
+  // ---- SIGNATURE EQUIPMENT ACTIONS ----
+  if (lowerName === 'metacarpus node') {
+    effects.equipAction = {
+      cost: 1,
+      destroySelf: true,
+      goAgain: true,
+      ampArcane: 1,
+      label: '1 Res, Destroy: Amp +1 Arcane',
+    };
+  } else if (lowerName === 'snapdragon scalers') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      goAgain: true,
+      grantNextLowAttackGoAgain: true,
+      label: 'Destroy: Next Cost <=1 Attack Go Again',
+    };
+  } else if (lowerName === 'achilles accelerator') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      requiresBoostThisTurn: true,
+      goAgain: true,
+      gainActionPoint: 1,
+      label: 'Destroy (if Boosted): +1 Action Point',
+    };
+  } else if (lowerName === "bull's eye bracers") {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      goAgain: true,
+      nextArrowPowerBonus: 1,
+      label: 'Destroy: Next Arrow +1 Power',
+    };
+  } else if (lowerName === 'courage of bladehold') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      goAgain: true,
+      gainResources: 2,
+      label: 'Destroy: +2 Resources for Sword Attacks',
+    };
+  }
+
+  // ---- SIGNATURE WEAPONS ----
+  if (ptype === 'Weapon') {
+    if (lowerName === 'rosetta thorn') effects.rosettaThorn = true;
+    if (lowerName === 'rotwood reaper') effects.rotwoodReaper = true;
+    if (lowerName === 'searing emberblade') effects.searingEmberblade = true;
+    if (lowerName === 'cintari saber') effects.cintariSaber = true;
+    if (lowerName === 'hot streak') effects.hotStreak = true;
+    if (lowerName === 'mandible claw') effects.mandibleClaw = true;
+    if (lowerName === 'romping club') effects.rompingClub = true;
+    if (lowerName === 'ravenous meataxe') effects.ravenousMeataxe = true;
+    if (lowerName === "titan's fist") effects.titansFist = true;
+    if (lowerName === 'high riser') effects.highRiser = true;
+    if (lowerName === 'galaxxi black') effects.galaxxiBlack = true;
+    if (lowerName === 'beckoning mistblade') effects.beckoningMistblade = true;
+    if (lowerName === 'obsidian fire vein') effects.obsidianFireVein = true;
+    if (lowerName === 'luminaris') effects.luminarisWeapon = true;
+    if (lowerName === 'storm of sandikai') effects.stormOfSandikai = true;
+  }
+
+  // ---- BRUTE INTIMIDATE & RANDOM DISCARD ----
+  if (
+    ptype !== 'Hero' &&
+    (kwLower.includes('intimidate') ||
+      /when this attacks,\s*intimidate/i.test(text) ||
+      (ptype === 'Action' && !subtypes.includes('Attack') && /\bintimidate\b/i.test(text)))
+  ) {
+    effects.intimidate = true;
+  }
+  if (/as an additional cost to play this,\s*discard a random card/i.test(text)) {
+    effects.discardRandomCard = 1;
+  }
+  if (lowerName === 'bloodrush bellow') {
+    effects.discardRandomCard = 1;
+    effects.bloodrushBellow = true;
+    effects.goAgain = true;
+  }
+  if (lowerName === 'beast within') {
+    effects.draw = 1;
+    effects.goAgain = true;
+  }
+
+  // ---- DRACONIC & ASSASSIN TRIGGERS ----
+  if (lowerName === 'blaze headlong') {
+    effects.goAgainIfAnotherRedPlayed = true;
+  }
+  if (kwLower.includes('rupture') && lowerName === 'lava burst') {
+    effects.ruptureArcane = 3;
+  }
+  if (/when this hits a hero,\s*banish the top card of their deck/i.test(text)) {
+    effects.banishTopDeckOnHit = 1;
+  }
+  if (/^art of desire:/i.test(lowerName)) {
+    effects.artOfDesirePitch = lowerName.includes('body') ? 1 : (lowerName.includes('soul') ? 2 : 3);
+  }
+
+  // ---- SOUL & CHARGE MECHANICS (Light / Boltyn) ----
+  if (ptype === 'Weapon' && /if you've charged this turn, this gets \+(\d+)\s*(?:\{p\}|power)/i.test(text)) {
+    const m = text.match(/if you've charged this turn, this gets \+(\d+)\s*(?:\{p\}|power)/i);
+    effects.weaponBonusIfCharged = Number(m[1]);
+  }
+
+  if (/as an additional cost to play this,\s*you may charge your (?:hero's )?soul any number of times/i.test(text)) {
+    effects.chargeSoul = 'any';
+    if (
+      lowerName === 'v of the vanguard' ||
+      /attacks this combat chain get \+1\s*(?:\{p\}|power) for each light card/i.test(text)
+    ) {
+      effects.vanguardLightChainBonus = true;
+    }
+  } else if (/as an additional cost to play this,\s*you may charge your (?:hero's )?soul/i.test(text)) {
+    effects.chargeSoul = 1;
+  }
+
+  if (ptype === 'Equipment' && /when this defends,\s*you may charge your (?:hero's )?soul/i.test(text)) {
+    effects.chargeOnDefend = true;
+    if (/if a yellow card is charged this way,\s*draw a card/i.test(text)) effects.chargeYellowDraw = 1;
+    if (/if a yellow card is charged this way,\s*create a courage token/i.test(text)) effects.chargeYellowCourage = 1;
+    if (/if a yellow card is charged this way,\s*create a quicken token/i.test(text)) effects.chargeYellowQuicken = 1;
+  }
+
+  if (lowerName === 'solar plexus') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      banishSoul: 1,
+      goAgain: true,
+      yellowCostReduction: 1,
+      label: 'Destroy + Banish Soul: Yellow cards cost 1 less',
+    };
+  }
+
+  if (/solflare\s*-/i.test(text)) {
+    if (/next action card you defend with this turn gets \+1/i.test(text)) {
+      effects.solflareDefenseBonus = 1;
+    }
+    if (/next time you hit this turn,\s*gain\s*\{r\}/i.test(text)) {
+      effects.solflareResourceOnHit = 1;
+    }
+  }
+
+  if (/if a yellow card is charged this way,\s*this gets \+(\d+)/i.test(text)) {
+    const m = text.match(/if a yellow card is charged this way,\s*this gets \+(\d+)/i);
+    effects.bonusPowerIfYellowCharged = Number(m[1]);
+  }
+  if (/when this hits,\s*if a yellow card was charged this way,\s*this gets go again/i.test(text)) {
+    effects.goAgainOnHitIfYellowCharged = true;
+    delete effects.goAgain;
+  }
+  if (/if you've charged this turn,\s*this gets "when this hits,\s*draw a card/i.test(text)) {
+    effects.drawOnHitIfCharged = 1;
+  }
+  if (/if you've charged this turn,\s*this gets "when this hits,\s*put it into your hero's soul/i.test(text)) {
+    effects.putIntoSoulOnHitIfCharged = true;
+  }
+  if (/if you've charged this turn,\s*this gets go again/i.test(text)) {
+    effects.goAgainIfCharged = true;
+    delete effects.goAgain;
+  }
+  if (ptype === 'Action' && /if you've charged this turn,\s*this gets \+(\d+)\s*(?:\{p\}|power)/i.test(text)) {
+    const m = text.match(/if you've charged this turn,\s*this gets \+(\d+)\s*(?:\{p\}|power)/i);
+    effects.bonusPowerIfCharged = Number(m[1]);
+  }
+  if (ptype === 'Defense Reaction' && /if you've charged this turn,\s*target attack gets -(\d+)/i.test(text)) {
+    const m = text.match(/if you've charged this turn,\s*target attack gets -(\d+)/i);
+    effects.reduceAttackIfCharged = Number(m[1]);
+  }
+  if (lowerName === 'lumina ascension') {
+    effects.luminaAscension = true;
+    effects.goAgain = true;
+  }
+
   const isAttack = ptype === 'Weapon' || (ptype === 'Action' && subtypes.includes('Attack'));
   if (!isAttack) {
     const lifeMatch = text.match(/gain\s+(\d+)\s*(?:\{h\}|life)/i);
-    if (lifeMatch) effects.gainLife = Number(lifeMatch[1]);
+    if (lifeMatch && !effects.luminaAscension) effects.gainLife = Number(lifeMatch[1]);
 
-    if (/draw a card/i.test(text)) effects.draw = 1;
+    if (/draw a card/i.test(text) && !effects.chargeOnDefend && !effects.bowLoadArrow) effects.draw = 1;
     else {
       const dm = text.match(/draw\s+(\d+)\s+cards/i);
-      if (dm) effects.draw = Number(dm[1]);
+      if (dm && !effects.bloodrushBellow) effects.draw = Number(dm[1]);
     }
 
     const arc = text.match(/deal\s+(\d+)\s+arcane damage/i);
     if (arc) effects.dealArcane = Number(arc[1]);
+
+    if (ptype === 'Action') {
+      const wBuff = text.match(/(?:weapon|sword|dagger) attack[^.]*(?:gains?|gets?)\s+\+(\d+)\s*(?:\{p\}|power)/i);
+      if (wBuff) {
+        const val = Number(wBuff[1]);
+        effects.nextWeaponBuff = {
+          power: [val, val, val],
+          grantGoAgain: /weapon attack[^.]*go again/i.test(text),
+        };
+      } else {
+        const aBuff = text.match(/next\s+(?:[a-z\s]+\s+)?attack\s+action\s+card[^.]*(?:gains?|gets?)\s+\+(\d+)\s*(?:\{p\}|power)/i);
+        if (aBuff) {
+          effects.nextAttackClassBonus = { class: null, power: Number(aBuff[1]) };
+        }
+      }
+    }
   } else {
-    if (/when (?:this|[a-z'\s]+) hits,\s*draw a card/i.test(text)) {
+    if (/when (?:this|[a-z'\s]+) hits,\s*draw a card/i.test(text) && !effects.drawOnHitIfCharged) {
       effects.drawOnHit = 1;
     }
   }
@@ -73,8 +394,16 @@ function deriveEffectsFromCatalog(ptype, subtypes, keywords, text) {
   if (ptype === 'Attack Reaction') {
     const pm = text.match(/\+(\d+)\s*(?:\{p\}|power)/i);
     const bonus = pm ? Number(pm[1]) : 2;
-    effects.reactionPower = [bonus, bonus, bonus];
-    if (/gains?\s+go again/i.test(text)) effects.reactionGrantGoAgain = true;
+    if (/if you've charged this turn,\s*target attack gets \+(\d+)/i.test(text)) {
+      effects.reactionPowerIfCharged = [bonus, bonus, bonus];
+      effects.reactionPower = [0, 0, 0];
+    } else {
+      effects.reactionPower = [bonus, bonus, bonus];
+    }
+    if (/if you've charged this turn,\s*create a courage token/i.test(text)) {
+      effects.reactionCreateCourageIfCharged = 1;
+    }
+    if (/gains?\s+go again|gets?\s+go again/i.test(text)) effects.reactionGrantGoAgain = true;
   }
 
   return effects;
@@ -100,7 +429,15 @@ export function lookupOfficialFabCard(nameOrCode, pitch = null) {
   }
 
   if (!key || !CATALOG[key]) return null;
-  const [name, cls, ptype, subtypes, catPitch, cost, power, defense, health, intellect, keywords, text] = CATALOG[key];
+  const [name, cls, ptype, subtypes, catPitch, rawCost, rawPower, defense, health, intellect, keywords, text] = CATALOG[key];
+
+  let cost = rawCost;
+  let power = rawPower;
+  if (ptype === 'Weapon') {
+    const parsedW = parseWeaponStatsFromCatalog(name, subtypes, rawCost, rawPower, text);
+    cost = parsedW.cost;
+    power = parsedW.power;
+  }
 
   const finalPitch = (ptype === 'Hero' || ptype === 'Weapon' || ptype === 'Equipment')
     ? null
@@ -123,7 +460,25 @@ export function lookupOfficialFabCard(nameOrCode, pitch = null) {
     intellect: ptype === 'Hero' ? (intellect || 4) : null,
     keywords: [...keywords],
     text,
-    effects: deriveEffectsFromCatalog(ptype, subtypes, keywords, text),
+    effects: deriveEffectsFromCatalog(ptype, subtypes, keywords, text, name),
     isCatalogCard: true,
   };
+}
+
+export function getOfficialCardsBySetPrefix(prefix) {
+  const upperPrefix = String(prefix || '').toUpperCase();
+  const seenKeys = new Set();
+  const result = [];
+  const matchingCodes = Object.keys(PRINT_CODES)
+    .filter((code) => code.startsWith(upperPrefix))
+    .sort((a, b) => a.localeCompare(b));
+
+  for (const code of matchingCodes) {
+    const key = PRINT_CODES[code];
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    const def = lookupOfficialFabCard(code);
+    if (def) result.push(def);
+  }
+  return result;
 }

@@ -1,4 +1,10 @@
 import { PREBUILT_DECKS, CARD_DATABASE } from '../cards/cardDatabase.js';
+import {
+  ARMORY_DECKS,
+  HERO_PRECON_DECKS,
+  TUNED_CC_DECKS,
+  ALL_DEFAULT_DECKS,
+} from '../cards/preconstructedDecks.js';
 import { getCardImageUrl } from '../cards/cardImages.js';
 import {
   parseFabraryDeck,
@@ -21,6 +27,18 @@ import {
   getLegalActions,
   toggleDefendCard,
 } from '../engine/gameEngine.js';
+import {
+  deleteSaveSlot,
+  extractSaveSummary,
+  formatDefaultSaveName,
+  loadAutoSave,
+  loadSaveSlots,
+  restoreStateFromPayload,
+  saveAutoSave,
+  saveGameToSlot,
+  serializeSaveToJson,
+  storeImportedSavePayload,
+} from '../engine/saveManager.js';
 import { chooseAIAction } from '../ai/tacticalAI.js';
 import {
   renderCardDetailsBox,
@@ -61,6 +79,7 @@ const combatLogEl = document.getElementById('combat-log');
 
 // Dialogs
 const setupDialog = document.getElementById('setup-dialog');
+const saveDialog = document.getElementById('save-dialog');
 const fabraryDialog = document.getElementById('fabrary-dialog');
 const inspectDialog = document.getElementById('inspect-dialog');
 const inspectDialogBody = document.getElementById('inspect-dialog-body');
@@ -92,6 +111,15 @@ const playFabraryPlayerBtn = document.getElementById('play-fabrary-player-btn');
 const playFabraryAiBtn = document.getElementById('play-fabrary-ai-btn');
 const saveFabraryBtn = document.getElementById('save-fabrary-btn');
 
+// Save & Restore DOM
+const saveCurrentSummaryEl = document.getElementById('save-current-summary');
+const saveNameInput = document.getElementById('save-name-input');
+const saveStatusMsgEl = document.getElementById('save-status-msg');
+const autosaveSlotWrap = document.getElementById('autosave-slot-wrap');
+const saveSlotsListEl = document.getElementById('save-slots-list');
+const noSavesNoteEl = document.getElementById('no-saves-note');
+const importSaveFileInput = document.getElementById('import-save-file-input');
+
 // =========================================================================
 // INITIALIZATION & LIGHT-DISMISS FALLBACK
 // =========================================================================
@@ -115,28 +143,49 @@ function installDialogLightDismissFallback() {
 
 function getAllDecksMap() {
   const custom = loadSavedCustomDecks();
-  const map = { ...PREBUILT_DECKS };
+  const map = { ...ALL_DEFAULT_DECKS };
   for (const d of custom) {
     map[d.id] = d;
   }
   return map;
 }
 
-function populateDeckSelectors(selectedPlayerId = 'ira_ninja', selectedAiId = 'dorinthea_warrior') {
+function populateDeckSelectors(selectedPlayerId = 'armory_kayo', selectedAiId = 'armory_boltyn') {
   const decks = getAllDecksMap();
   const custom = loadSavedCustomDecks();
 
   const fillSelect = (selectEl, preferredId) => {
     selectEl.replaceChildren();
+
     const prebuiltGroup = document.createElement('optgroup');
-    prebuiltGroup.label = 'Prebuilt Classic Constructed (60)';
-    for (const d of Object.values(PREBUILT_DECKS)) {
+    prebuiltGroup.label = `Tuned Classic Constructed Decks (${Object.keys(TUNED_CC_DECKS).length})`;
+    for (const d of Object.values(TUNED_CC_DECKS)) {
       const opt = document.createElement('option');
       opt.value = d.id;
       opt.textContent = d.name;
       prebuiltGroup.append(opt);
     }
     selectEl.append(prebuiltGroup);
+
+    const armoryGroup = document.createElement('optgroup');
+    armoryGroup.label = `Official Armory & Classic Hero Decks (${Object.keys(ARMORY_DECKS).length})`;
+    for (const d of Object.values(ARMORY_DECKS)) {
+      const opt = document.createElement('option');
+      opt.value = d.id;
+      opt.textContent = d.name;
+      armoryGroup.append(opt);
+    }
+    selectEl.append(armoryGroup);
+
+    const heroPreconGroup = document.createElement('optgroup');
+    heroPreconGroup.label = `Official Set Hero Decks — CC 60 (${Object.keys(HERO_PRECON_DECKS).length})`;
+    for (const d of Object.values(HERO_PRECON_DECKS)) {
+      const opt = document.createElement('option');
+      opt.value = d.id;
+      opt.textContent = d.name;
+      heroPreconGroup.append(opt);
+    }
+    selectEl.append(heroPreconGroup);
 
     if (custom.length > 0) {
       const customGroup = document.createElement('optgroup');
@@ -250,8 +299,17 @@ function startNewMatch() {
   gameState = createInitialGameState(pDeck, aDeck, { firstPlayer });
   lastInspected = null;
   gameoverDialog.close();
+  persistCurrentAutoSave();
   renderAll();
   scheduleAIIfNeeded();
+}
+
+function persistCurrentAutoSave() {
+  if (!gameState) return;
+  saveAutoSave(gameState, {
+    playerDeckId: playerDeckSelect.value,
+    aiDeckId: aiDeckSelect.value,
+  });
 }
 
 function isHumanTurnToAct(state) {
@@ -266,6 +324,12 @@ function isHumanTurnToAct(state) {
       return state.reactionPriority === HUMAN;
     case 'PAY_COST':
       return state.pendingPayment?.playerIndex === HUMAN;
+    case 'CHARGE_SOUL':
+      return state.pendingCharge?.playerIndex === HUMAN;
+    case 'SINK_CARD':
+      return state.pendingSink?.playerIndex === HUMAN;
+    case 'LOAD_ARROW':
+      return state.pendingBowLoad?.playerIndex === HUMAN;
     case 'ARCANE_BARRIER':
       return state.pendingArcane?.targetPlayerIndex === HUMAN;
     case 'KATSU_TUTOR':
@@ -278,6 +342,7 @@ function isHumanTurnToAct(state) {
 function dispatchHumanAction(action) {
   if (!gameState || !isHumanTurnToAct(gameState)) return;
   gameState = applyAction(gameState, HUMAN, action);
+  persistCurrentAutoSave();
   renderAll();
   checkEndAndScheduleAI();
 }
@@ -301,6 +366,7 @@ function scheduleAIIfNeeded() {
     const aiAction = chooseAIAction(gameState, AI);
     if (!aiAction) return;
     gameState = applyAction(gameState, AI, aiAction);
+    persistCurrentAutoSave();
     renderAll();
     checkEndAndScheduleAI();
   }, delay);
@@ -328,6 +394,9 @@ function renderTopStatus() {
 
   const stepLabels = {
     ACTION: 'Action Phase',
+    CHARGE_SOUL: 'Charge Your Soul',
+    SINK_CARD: 'Put Card on Bottom of Deck',
+    LOAD_ARROW: 'Load Arrow into Arsenal',
     PAY_COST: 'Pay Resource Cost (Pitch)',
     DEFEND: 'Combat: Defend Step',
     REACTION: 'Combat: Reaction Step',
@@ -370,31 +439,46 @@ function renderOpponentZone() {
   // Opponent Piles
   const oppTopPitch = opp.pitch.length ? getCardImageUrl(getCardDef(gameState, opp.pitch[opp.pitch.length - 1])) : null;
   const oppTopGy = opp.graveyard.length ? getCardImageUrl(getCardDef(gameState, opp.graveyard[opp.graveyard.length - 1])) : null;
-  oppPilesEl.replaceChildren(
+  const oppTopSoul = opp.soul.length ? getCardImageUrl(getCardDef(gameState, opp.soul[opp.soul.length - 1])) : null;
+  const oppHeroDef = getCardDef(gameState, opp.hero);
+  const oppPiles = [
     makePileButton('Arsenal', opp.arsenal ? '1 Card' : 'Empty', null, { cardBack: Boolean(opp.arsenal) }),
     makePileButton('Deck', opp.deck.length, null, { cardBack: opp.deck.length > 0 }),
     makePileButton('Pitch', opp.pitch.length, () => openZoneModal('Computer Pitch Zone', opp.pitch, AI), { thumbUrl: oppTopPitch }),
-    makePileButton('Graveyard', opp.graveyard.length, () => openZoneModal('Computer Graveyard', opp.graveyard, AI), { thumbUrl: oppTopGy })
-  );
+    makePileButton('Graveyard', opp.graveyard.length, () => openZoneModal('Computer Graveyard', opp.graveyard, AI), { thumbUrl: oppTopGy }),
+  ];
+  if (opp.soul.length > 0 || oppHeroDef?.effects?.boltynHero || oppHeroDef?.subtypes?.includes('Light')) {
+    oppPiles.push(
+      makePileButton('Soul', opp.soul.length, () => openZoneModal('Computer Soul', opp.soul, AI), { thumbUrl: oppTopSoul })
+    );
+  }
+  oppPilesEl.replaceChildren(...oppPiles);
   if (opp.runechants > 0) {
     const rc = document.createElement('span');
     rc.className = 'counter-badge counter-token';
     rc.textContent = `⚡ ${opp.runechants} Runechant`;
     oppPilesEl.append(rc);
   }
+  if (opp.intimidated?.length > 0) {
+    const im = document.createElement('span');
+    im.className = 'counter-badge counter-token';
+    im.textContent = `👁 Intimidated: ${opp.intimidated.length}`;
+    oppPilesEl.append(im);
+  }
 }
 
 function renderHumanZone(humanLegal) {
   const me = gameState.players[HUMAN];
-  const heroPlayable = humanLegal.some((a) => a.type === 'ACTIVATE_HERO');
+  const heroAction = humanLegal.find((a) => a.type === 'ACTIVATE_HERO' || a.type === 'ACTIVATE_HERO_REACTION');
+  const heroPlayable = Boolean(heroAction);
 
   playerHeroSlot.replaceChildren(
     renderHeroCard(gameState, HUMAN, {
       playable: heroPlayable,
       onInspect: updatePreview,
       onClick: (card, owner) => {
-        if (heroPlayable) {
-          dispatchHumanAction({ type: 'ACTIVATE_HERO' });
+        if (heroAction) {
+          dispatchHumanAction(heroAction);
         } else {
           openInspectModal(card, owner);
         }
@@ -473,6 +557,36 @@ function renderHumanZone(humanLegal) {
     ss.textContent = `⛰ ${me.seismicSurges} Seismic Surge`;
     playerCountersEl.append(ss);
   }
+  if (me.turnFlags.chargedThisTurn > 0) {
+    const ch = document.createElement('span');
+    ch.className = 'counter-badge counter-res';
+    ch.textContent = `☀ Charged (${me.turnFlags.chargedThisTurn})`;
+    playerCountersEl.append(ch);
+  }
+  if (me.courageTokens > 0) {
+    const cg = document.createElement('span');
+    cg.className = 'counter-badge counter-token';
+    cg.textContent = `🛡 +${me.courageTokens} Courage`;
+    playerCountersEl.append(cg);
+  }
+  if (me.quickenTokens > 0) {
+    const qk = document.createElement('span');
+    qk.className = 'counter-badge counter-ap';
+    qk.textContent = `⚡ ${me.quickenTokens} Quicken`;
+    playerCountersEl.append(qk);
+  }
+  if (me.turnFlags.ampArcane > 0) {
+    const amp = document.createElement('span');
+    amp.className = 'counter-badge counter-token';
+    amp.textContent = `✦ Amp +${me.turnFlags.ampArcane}`;
+    playerCountersEl.append(amp);
+  }
+  if (me.intimidated?.length > 0) {
+    const im = document.createElement('span');
+    im.className = 'counter-badge counter-token';
+    im.textContent = `👁 Intimidated: ${me.intimidated.length}`;
+    playerCountersEl.append(im);
+  }
 
   // Player Piles + Interactive Arsenal
   const arsenalPlayable = me.arsenal && humanLegal.some((a) => a.from === 'arsenal' && a.cardUid === me.arsenal.uid);
@@ -480,6 +594,8 @@ function renderHumanZone(humanLegal) {
   const arsenalImg = me.arsenal ? getCardImageUrl(getCardDef(gameState, me.arsenal)) : null;
   const myTopPitch = me.pitch.length ? getCardImageUrl(getCardDef(gameState, me.pitch[me.pitch.length - 1])) : null;
   const myTopGy = me.graveyard.length ? getCardImageUrl(getCardDef(gameState, me.graveyard[me.graveyard.length - 1])) : null;
+  const myTopSoul = me.soul.length ? getCardImageUrl(getCardDef(gameState, me.soul[me.soul.length - 1])) : null;
+  const myHeroDef = getCardDef(gameState, me.hero);
 
   const arsBtn = makePileButton('Arsenal', arsenalLabel, () => {
     if (!me.arsenal) return;
@@ -496,12 +612,18 @@ function renderHumanZone(humanLegal) {
     arsBtn.addEventListener('focus', () => updatePreview(me.arsenal, HUMAN));
   }
 
-  playerPilesEl.replaceChildren(
+  const myPiles = [
     arsBtn,
     makePileButton('Deck', me.deck.length, null, { cardBack: me.deck.length > 0 }),
     makePileButton('Pitch', me.pitch.length, () => openZoneModal('Your Pitch Zone (returns to deck bottom at End Phase)', me.pitch, HUMAN), { thumbUrl: myTopPitch }),
-    makePileButton('Graveyard', me.graveyard.length, () => openZoneModal('Your Graveyard', me.graveyard, HUMAN), { thumbUrl: myTopGy })
-  );
+    makePileButton('Graveyard', me.graveyard.length, () => openZoneModal('Your Graveyard', me.graveyard, HUMAN), { thumbUrl: myTopGy }),
+  ];
+  if (me.soul.length > 0 || myHeroDef?.effects?.boltynHero || myHeroDef?.subtypes?.includes('Light')) {
+    myPiles.push(
+      makePileButton('Soul', me.soul.length, () => openZoneModal('Your Hero Soul', me.soul, HUMAN), { thumbUrl: myTopSoul })
+    );
+  }
+  playerPilesEl.replaceChildren(...myPiles);
 
   // Player Hand
   playerHandEl.replaceChildren();
@@ -536,6 +658,9 @@ function findHandCardAction(legalActions, cardUid) {
     (a) =>
       (a.type === 'PLAY_ACTION_CARD' && a.from === 'hand' && a.cardUid === cardUid) ||
       (a.type === 'PLAY_REACTION' && a.from === 'hand' && a.cardUid === cardUid) ||
+      (a.type === 'CHARGE_CARD' && a.cardUid === cardUid) ||
+      (a.type === 'SINK_TO_BOTTOM' && a.cardUid === cardUid) ||
+      (a.type === 'LOAD_ARROW_CARD' && a.cardUid === cardUid) ||
       (a.type === 'PITCH_CARD' && a.cardUid === cardUid) ||
       (a.type === 'SET_ARSENAL' && a.cardUid === cardUid) ||
       (a.type === 'TRIGGER_KATSU_TUTOR' && a.discardUid === cardUid)
@@ -726,6 +851,27 @@ function renderActionPromptBar(humanLegal) {
       actionsDiv.append(makeButton('Close Chain', 'btn btn-secondary', () => dispatchHumanAction({ type: 'CLOSE_CHAIN' })));
     }
     actionsDiv.append(makeButton('End Turn', 'btn btn-primary', () => dispatchHumanAction({ type: 'END_TURN' })));
+  } else if (gameState.step === 'SINK_CARD') {
+    const ps = gameState.pendingSink;
+    prompt.textContent = `${ps.sourceName} — Click a card in your hand to put on the bottom of your deck and draw a card, or Skip.`;
+    actionsDiv.append(
+      makeButton('Skip (Keep Hand)', 'btn btn-secondary', () => dispatchHumanAction({ type: 'SKIP_SINK' }))
+    );
+  } else if (gameState.step === 'LOAD_ARROW') {
+    prompt.textContent = 'Bow Activated — Click a highlighted Arrow card in your hand to load face-up into your Arsenal.';
+  } else if (gameState.step === 'CHARGE_SOUL') {
+    const pc = gameState.pendingCharge;
+    const chargedCount = pc.chargedCards.length;
+    prompt.textContent = pc.maxCharges > 1
+      ? `Charge Your Soul (${chargedCount} charged) — Click cards in your hand to put into Soul, or click Done.`
+      : `Charge Your Soul — Click a highlighted card in your hand to put into your Soul, or Skip Charging.`;
+    actionsDiv.append(
+      makeButton(
+        chargedCount > 0 ? `Done Charging (${chargedCount})` : 'Skip Charging',
+        'btn btn-secondary',
+        () => dispatchHumanAction({ type: 'DONE_CHARGE' })
+      )
+    );
   } else if (gameState.step === 'PAY_COST') {
     const pay = gameState.pendingPayment;
     const rem = Math.max(0, pay.costRequired - me.resources);
@@ -746,9 +892,31 @@ function renderActionPromptBar(humanLegal) {
     );
   } else if (gameState.step === 'REACTION') {
     const isAtk = gameState.turnPlayer === HUMAN;
+    const canBoltynReact = humanLegal.some((a) => a.type === 'ACTIVATE_HERO_REACTION');
+    const heroDef = getCardDef(gameState, me.hero);
+    const link = getActiveChainLink(gameState);
+
     prompt.textContent = isAtk
-      ? 'Reaction Step — Play an Attack Reaction (or Breaking Scales), or Pass.'
+      ? 'Reaction Step — Play an Attack Reaction (or Hero/Equipment reaction), or Pass.'
       : 'Reaction Step — Play a Defense Reaction (from Hand or Arsenal), or Pass.';
+
+    if (isAtk && heroDef?.effects?.boltynHero && link) {
+      if (canBoltynReact) {
+        actionsDiv.append(
+          makeButton('Banish Soul → Go Again', 'btn btn-emerald', () => dispatchHumanAction({ type: 'ACTIVATE_HERO_REACTION' }))
+        );
+      } else {
+        const totals = computeLinkTotals(gameState, link);
+        const basePower = getCardDef(gameState, link.attackCard)?.power || 0;
+        let reason = 'Unavailable';
+        if (link.hasGoAgain) reason = 'Already Go Again';
+        else if (me.soul.length === 0) reason = 'No Soul';
+        else if (totals.power <= basePower) reason = `Needs Power > ${basePower}`;
+        const disabledBtn = makeButton(`Banish Soul → Go Again (${reason})`, 'btn btn-secondary', () => {});
+        disabledBtn.disabled = true;
+        actionsDiv.append(disabledBtn);
+      }
+    }
     actionsDiv.append(makeButton('Pass Reaction', 'btn btn-primary', () => dispatchHumanAction({ type: 'PASS_REACTION' })));
   } else if (gameState.step === 'ARCANE_BARRIER') {
     const pa = gameState.pendingArcane;
@@ -783,13 +951,237 @@ function makeButton(label, cls, onClick) {
 
 function renderCombatLog() {
   combatLogEl.replaceChildren();
-  const entries = [...gameState.log].reverse();
+  const entries = gameState.log.toReversed();
   for (const entry of entries) {
     const li = document.createElement('li');
     li.className = `log-entry log-${entry.category || 'info'}`;
     li.textContent = `[T${entry.turn}] ${entry.message}`;
     combatLogEl.append(li);
   }
+}
+
+// =========================================================================
+// SAVE & RESTORE GAME UI
+// =========================================================================
+
+const STEP_LABELS = {
+  ACTION: 'Action Phase',
+  CHARGE_SOUL: 'Charge Soul',
+  SINK_CARD: 'Sink Card',
+  LOAD_ARROW: 'Load Arrow',
+  PAY_COST: 'Pitch Cost',
+  DEFEND: 'Defend Step',
+  REACTION: 'Reaction Step',
+  ARCANE_BARRIER: 'Arcane Barrier',
+  KATSU_TUTOR: 'Katsu Trigger',
+  END_PHASE_ARSENAL: 'Arsenal Step',
+  GAME_OVER: 'Match Complete',
+};
+
+const saveTimestampFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+function formatSavedAt(isoStr) {
+  if (!isoStr) return '';
+  const dt = new Date(isoStr);
+  return Number.isNaN(dt.getTime()) ? '' : saveTimestampFormatter.format(dt);
+}
+
+function showSaveStatus(message, isError = false) {
+  saveStatusMsgEl.textContent = message;
+  saveStatusMsgEl.classList.toggle('save-status-error', isError);
+}
+
+function resolveHeroImageForSave(heroId, stateRef = null) {
+  const def =
+    stateRef?.cardRegistry?.[heroId] ||
+    CARD_DATABASE[heroId] ||
+    Object.values(ALL_DEFAULT_DECKS).find((d) => d.hero === heroId)?.customCards?.[heroId] ||
+    null;
+  return def ? getCardImageUrl(def) : null;
+}
+
+function buildSaveHeroThumbs(summary, stateRef = null) {
+  const wrap = document.createElement('div');
+  wrap.className = 'save-thumbs';
+
+  const mkThumb = (heroId, heroName) => {
+    const box = document.createElement('div');
+    box.className = 'save-hero-thumb';
+    box.title = heroName;
+    const url = resolveHeroImageForSave(heroId, stateRef);
+    if (url) {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = heroName;
+      img.loading = 'lazy';
+      img.width = 450;
+      img.height = 628;
+      box.append(img);
+    }
+    return box;
+  };
+
+  const vs = document.createElement('span');
+  vs.className = 'save-vs-dot';
+  vs.textContent = 'VS';
+
+  wrap.append(
+    mkThumb(summary.playerHeroId, summary.playerHeroName),
+    vs,
+    mkThumb(summary.aiHeroId, summary.aiHeroName)
+  );
+  return wrap;
+}
+
+function renderSaveModal({ refreshDefaultName = false } = {}) {
+  if (!gameState) return;
+  const curSummary = extractSaveSummary(gameState);
+
+  if (refreshDefaultName || !saveNameInput.value.trim()) {
+    saveNameInput.value = formatDefaultSaveName(gameState);
+  }
+
+  // Render active match summary card
+  saveCurrentSummaryEl.replaceChildren();
+  const curLeft = document.createElement('div');
+  curLeft.className = 'save-slot-left';
+  const curInfo = document.createElement('div');
+  curInfo.className = 'save-slot-info';
+  const curTitle = document.createElement('div');
+  curTitle.className = 'save-slot-title';
+  curTitle.textContent = `${curSummary.playerHeroName} (${curSummary.playerLife} ♥) vs ${curSummary.aiHeroName} (${curSummary.aiLife} ♥)`;
+  const curMeta = document.createElement('div');
+  curMeta.className = 'save-slot-meta';
+  curMeta.textContent = `Turn ${curSummary.turnNumber} · ${STEP_LABELS[curSummary.step] || curSummary.step} · ${curSummary.playerDeckName}`;
+  curInfo.append(curTitle, curMeta);
+  curLeft.append(buildSaveHeroThumbs(curSummary, gameState), curInfo);
+  saveCurrentSummaryEl.append(curLeft);
+
+  // Render Auto-Save checkpoint
+  autosaveSlotWrap.replaceChildren();
+  const auto = loadAutoSave();
+  if (auto) {
+    autosaveSlotWrap.append(
+      renderSaveSlotRow(auto.payload, auto.state, { isAutosave: true })
+    );
+  }
+
+  // Render manual save slots
+  const slots = loadSaveSlots();
+  saveSlotsListEl.replaceChildren();
+  noSavesNoteEl.hidden = slots.length > 0;
+  for (const slot of slots) {
+    const li = document.createElement('li');
+    li.append(renderSaveSlotRow(slot, slot.state, { isAutosave: false }));
+    saveSlotsListEl.append(li);
+  }
+}
+
+function renderSaveSlotRow(slotPayload, slotState, { isAutosave = false } = {}) {
+  const s = slotPayload.summary || extractSaveSummary(slotState);
+  const card = document.createElement('div');
+  card.className = `save-slot-card${isAutosave ? ' save-slot-autosave' : ''}`;
+
+  const left = document.createElement('div');
+  left.className = 'save-slot-left';
+
+  const info = document.createElement('div');
+  info.className = 'save-slot-info';
+  const title = document.createElement('div');
+  title.className = 'save-slot-title';
+  title.textContent = isAutosave ? '⚡ Auto-Save Checkpoint' : slotPayload.name;
+
+  const meta = document.createElement('div');
+  meta.className = 'save-slot-meta';
+  const timeLabel = formatSavedAt(slotPayload.savedAt);
+  meta.textContent = `T${s.turnNumber} · ${STEP_LABELS[s.step] || s.step} · ${s.playerLife}♥ vs ${s.aiLife}♥${timeLabel ? ` · ${timeLabel}` : ''}`;
+
+  info.append(title, meta);
+  left.append(buildSaveHeroThumbs(s, slotState), info);
+
+  const actions = document.createElement('div');
+  actions.className = 'save-slot-actions';
+
+  actions.append(
+    makeButton('Restore', 'btn btn-emerald btn-sm', () => {
+      applyRestoredSavePayload(slotPayload);
+      saveDialog.close();
+    })
+  );
+
+  if (!isAutosave) {
+    actions.append(
+      makeButton('Overwrite', 'btn btn-secondary btn-sm', () => {
+        const updated = saveGameToSlot(gameState, {
+          id: slotPayload.id,
+          name: saveNameInput.value.trim() || slotPayload.name,
+          playerDeckId: playerDeckSelect.value,
+          aiDeckId: aiDeckSelect.value,
+        });
+        showSaveStatus(`✓ Updated slot "${updated.name}".`);
+        renderSaveModal();
+      })
+    );
+  }
+
+  actions.append(
+    makeButton('Export', 'btn btn-secondary btn-sm', () => {
+      downloadSavePayloadAsJson(slotPayload);
+    })
+  );
+
+  if (!isAutosave) {
+    actions.append(
+      makeButton('Delete', 'btn btn-ghost btn-sm', () => {
+        deleteSaveSlot(slotPayload.id);
+        showSaveStatus(`Deleted save slot "${slotPayload.name}".`);
+        renderSaveModal();
+      })
+    );
+  }
+
+  card.append(left, actions);
+  return card;
+}
+
+function applyRestoredSavePayload(payloadOrJson) {
+  clearTimeout(aiTimer);
+  const { state, meta } = restoreStateFromPayload(payloadOrJson);
+  const decks = getAllDecksMap();
+  const nextPlayerId = meta.playerDeckId && decks[meta.playerDeckId] ? meta.playerDeckId : playerDeckSelect.value;
+  const nextAiId = meta.aiDeckId && decks[meta.aiDeckId] ? meta.aiDeckId : aiDeckSelect.value;
+  populateDeckSelectors(nextPlayerId, nextAiId);
+
+  gameState = state;
+  lastInspected = null;
+  gameoverDialog.close();
+  persistCurrentAutoSave();
+  renderAll();
+  checkEndAndScheduleAI();
+  return meta;
+}
+
+function downloadSavePayloadAsJson(stateOrPayload) {
+  const jsonText = serializeSaveToJson(stateOrPayload, {
+    name: saveNameInput.value.trim() || formatDefaultSaveName(gameState),
+    playerDeckId: playerDeckSelect.value,
+    aiDeckId: aiDeckSelect.value,
+  });
+  const s = stateOrPayload?.summary || extractSaveSummary(gameState);
+  const slug = `fab-save-t${s.turnNumber}-${s.playerHeroName}-vs-${s.aiHeroName}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  const blob = new Blob([jsonText], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${slug}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // =========================================================================
@@ -1127,6 +1519,49 @@ document.getElementById('open-setup-btn').addEventListener('click', () => {
   setupDialog.showModal();
 });
 
+document.getElementById('open-save-btn').addEventListener('click', () => {
+  showSaveStatus('');
+  renderSaveModal({ refreshDefaultName: true });
+  saveDialog.showModal();
+});
+
+document.getElementById('save-slot-btn').addEventListener('click', () => {
+  if (!gameState) return;
+  try {
+    const saved = saveGameToSlot(gameState, {
+      name: saveNameInput.value.trim(),
+      playerDeckId: playerDeckSelect.value,
+      aiDeckId: aiDeckSelect.value,
+    });
+    showSaveStatus(`✓ Saved "${saved.name}"!`);
+    renderSaveModal({ refreshDefaultName: true });
+  } catch (err) {
+    showSaveStatus(err.message, true);
+  }
+});
+
+document.getElementById('export-save-btn').addEventListener('click', () => {
+  if (!gameState) return;
+  downloadSavePayloadAsJson(gameState);
+  showSaveStatus('✓ Downloaded portable .json save file.');
+});
+
+importSaveFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const stored = storeImportedSavePayload(text);
+    applyRestoredSavePayload(stored);
+    renderSaveModal({ refreshDefaultName: true });
+    showSaveStatus(`✓ Imported and restored "${stored.name}"!`);
+    saveDialog.close();
+  } catch (err) {
+    showSaveStatus(err.message, true);
+  }
+});
+
 document.getElementById('open-rules-btn').addEventListener('click', () => {
   rulesDialog.showModal();
 });
@@ -1211,5 +1646,10 @@ saveFabraryBtn.addEventListener('click', () => {
 });
 
 installDialogLightDismissFallback();
-populateDeckSelectors('ira_ninja', 'dorinthea_warrior');
-startNewMatch();
+populateDeckSelectors('armory_kayo', 'armory_boltyn');
+const existingAutoSave = loadAutoSave();
+if (existingAutoSave && existingAutoSave.state.step !== 'GAME_OVER') {
+  applyRestoredSavePayload(existingAutoSave.payload);
+} else {
+  startNewMatch();
+}

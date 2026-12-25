@@ -54,9 +54,11 @@ export async function fetchFabraryDeckByUrl(urlOrId) {
   }
 
   if (!resp.ok) {
-    throw new Error(
-      `Could not fetch deck directly from Fabrary (HTTP ${resp.status}). Open ${canonicalUrl}, click Copy Decklist on Fabrary, and click "Paste from Clipboard" below.`
+    const err = new Error(
+      `Direct URL fetch is unavailable on static hosting (HTTP ${resp.status}). Click "Open Deck on Fabrary" below, choose Copy Decklist, and click "Paste from Clipboard".`
     );
+    err.fabraryUrl = canonicalUrl;
+    throw err;
   }
 
   const payload = await resp.json();

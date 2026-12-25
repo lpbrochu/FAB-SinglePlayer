@@ -7,6 +7,7 @@ import {
   getEffectiveDefense,
   getLegalActions,
   getMaxPitchResources,
+  getWeaponCost,
   isAttackCard,
   isNonAttackAction,
 } from '../engine/gameEngine.js';
@@ -19,6 +20,15 @@ import {
 export function chooseAIAction(state, aiIndex = 1) {
   const step = state.step;
 
+  if (step === 'SINK_CARD') {
+    return chooseBestSink(state, aiIndex);
+  }
+  if (step === 'LOAD_ARROW') {
+    return chooseBestArrowToLoad(state, aiIndex);
+  }
+  if (step === 'CHARGE_SOUL') {
+    return chooseBestCharge(state, aiIndex);
+  }
   if (step === 'PAY_COST') {
     return chooseBestPitchAction(state, aiIndex);
   }
@@ -156,20 +166,26 @@ function chooseBestOffensiveAction(state, aiIndex) {
     let score = 0;
 
     if (act.type === 'ACTIVATE_HERO') {
-      // Bravo Dominate: only worth activating if we hold a 3+ cost attack action AND can afford 2 + attack cost!
-      const bigAttack = allPlayables.find(
-        (x) => isAttackCard(x.def) && (x.def.cost || 0) >= 3
-      );
-      if (bigAttack) {
-        const totalNeeded = 2 + getCardCost(state, aiIndex, bigAttack.card, bigAttack.from);
-        const avail = getMaxPitchResources(ai, state, bigAttack.from === 'hand' ? [bigAttack.card.uid] : []);
-        if (avail >= totalNeeded) {
-          score = 18 + (opp.hand.length >= 2 ? 4 : 1);
-        } else {
-          score = -10;
-        }
+      if (heroDef?.effects?.azaleaHero) {
+        // Azalea: cycle non-arrow Arsenal for a chance at a Dominated Arrow!
+        const arsDef = ai.arsenal ? getCardDef(state, ai.arsenal) : null;
+        score = arsDef && !arsDef.subtypes?.includes('Arrow') ? 16 : -5;
       } else {
-        score = -15;
+        // Bravo Dominate: only worth activating if we hold a 3+ cost attack action AND can afford 2 + attack cost!
+        const bigAttack = allPlayables.find(
+          (x) => isAttackCard(x.def) && (x.def.cost || 0) >= 3
+        );
+        if (bigAttack) {
+          const totalNeeded = 2 + getCardCost(state, aiIndex, bigAttack.card, bigAttack.from);
+          const avail = getMaxPitchResources(ai, state, bigAttack.from === 'hand' ? [bigAttack.card.uid] : []);
+          if (avail >= totalNeeded) {
+            score = 18 + (opp.hand.length >= 2 ? 4 : 1);
+          } else {
+            score = -10;
+          }
+        } else {
+          score = -15;
+        }
       }
     } else if (act.type === 'ACTIVATE_EQUIPMENT') {
       const eq = ai.equipment.find((e) => e.uid === act.cardUid);
@@ -207,6 +223,19 @@ function chooseBestOffensiveAction(state, aiIndex) {
         } else if (ea.requiresWeaponHit) {
           const weaponReady = ai.weapons.some((w) => w.usedThisTurn < 1 + (w.extraSwings || 0));
           score = weaponReady ? 11 : -10;
+        } else if (ea.ampArcane) {
+          const hasArcaneSpell = allPlayables.some((x) => x.def.effects?.dealArcane || x.def.effects?.blazingAether);
+          score = hasArcaneSpell ? 15 : -15;
+        } else if (ea.grantNextLowAttackGoAgain) {
+          const lowAttacks = allPlayables.filter(
+            (x) => x.def.type === 'Action' && x.def.subtypes?.includes('Attack') && (x.def.cost || 0) <= 1 && !x.def.effects?.goAgain
+          );
+          score = lowAttacks.length >= 1 && ai.hand.length >= 2 ? 14 : -15;
+        } else if (ea.gainActionPoint) {
+          score = ai.actionPoints === 0 && countFollowUpAttacks(state, aiIndex) > 0 ? 18 : -15;
+        } else if (ea.nextArrowPowerBonus) {
+          const hasArrow = allPlayables.some((x) => x.def.subtypes?.includes('Arrow'));
+          score = hasArrow ? 14 : -15;
         }
       } else {
         // Repeatable equipment actions (Braveforge Bracers, Tectonic Plating, Grasp of Arknight)
@@ -227,9 +256,45 @@ function chooseBestOffensiveAction(state, aiIndex) {
       const cost = getCardCost(state, aiIndex, card, act.from);
 
       if (isNonAttackAction(def)) {
-        // Play Non-Attack Action setups BEFORE attacking!
-        score = 15 - cost * 1.2;
-        if (def.effects?.nextWeaponBuff) {
+        const fx = def.effects || {};
+        const hasUsefulEffect = Boolean(
+          fx.nextWeaponBuff ||
+          fx.nextGuardianBuff ||
+          fx.nextAttackClassBonus ||
+          fx.nextArrowBuff ||
+          fx.bloodrushBellow ||
+          fx.intimidate ||
+          fx.ampArcane ||
+          fx.blazingAether ||
+          fx.createRunechants ||
+          fx.createRunechantsByPitch ||
+          fx.createSeismicSurge ||
+          fx.draw ||
+          fx.dealArcane ||
+          fx.luminaAscension ||
+          fx.gainLife
+        );
+        if (!fx.goAgain && !fx.dealArcane && !fx.blazingAether && !fx.draw) {
+          // Never throw away our only Action Point on a non-Go-Again passive item/aura
+          score = -5;
+        } else if (!hasUsefulEffect) {
+          score = -2;
+        } else {
+          // Play Go Again Non-Attack Action setups or high-damage Wizard Arcane burn!
+          const arcaneDmg = fx.blazingAether
+            ? (ai.turnFlags.arcaneDamageDealtThisTurn || 0)
+            : (fx.dealArcane || 0);
+          if (arcaneDmg > 0) {
+            score = (arcaneDmg + (ai.turnFlags.ampArcane || 0)) * 2.4 - cost * 0.9 + (fx.aetherFlareAmp ? 4 : 0);
+            if (fx.blazingAether && ai.hand.some((c) => c.uid !== card.uid && getCardDef(state, c)?.effects?.dealArcane)) {
+              // Hold Blazing Aether until after other arcane spells this turn!
+              score -= 8;
+            }
+          } else {
+            score = 15 - cost * 1.2 + (fx.bloodrushBellow ? 6 : 0);
+          }
+        }
+        if (fx.nextWeaponBuff) {
           const canSwingWeapon = ai.weapons.some(
             (w) =>
               getMaxPitchResources(ai, state, act.from === 'hand' ? [card.uid] : []) >=
@@ -237,7 +302,7 @@ function chooseBestOffensiveAction(state, aiIndex) {
           );
           score += canSwingWeapon ? 6 : -12;
         }
-        if (def.effects?.nextGuardianBuff) {
+        if (fx.nextGuardianBuff) {
           const hasGuardianAtk = allPlayables.some(
             (x) => x.card.uid !== card.uid && x.def.class === 'Guardian' && x.def.subtypes?.includes('Attack')
           );
@@ -251,6 +316,7 @@ function chooseBestOffensiveAction(state, aiIndex) {
         // Attack Action Card
         const power = def.power || 0;
         let hasGoAgain = Boolean(def.effects?.goAgain) ||
+          Boolean(def.effects?.boost) ||
           (ai.turnFlags.ninjaAttacksGoAgain && def.class === 'Ninja') ||
           (def.effects?.goAgainIfLessLife && ai.life < opp.life) ||
           (def.effects?.goAgainIfNonAttackPlayed && ai.turnFlags.nonAttackActionsPlayed > 0);
@@ -303,41 +369,58 @@ function chooseBestOffensiveAction(state, aiIndex) {
     } else if (act.type === 'ATTACK_WEAPON') {
       const weapon = ai.weapons.find((w) => w.uid === act.cardUid);
       const wDef = getCardDef(state, weapon);
-      let effectivePower = (wDef.power || 0) + (weapon.powerCounters || 0);
-      for (const wb of ai.turnFlags.nextWeaponBuffs) effectivePower += wb.power || 0;
+      const wCost = getWeaponCost(state, aiIndex, weapon);
 
-      // Kodachi check
-      let weaponGoAgain = false;
-      if (wDef.effects?.weaponGoAgainIfPitchCostZero) {
-        const hasZeroPitch = ai.pitch.some((c) => (getCardDef(state, c)?.cost ?? 99) === 0);
-        const canPitchZero = ai.hand.some((c) => (getCardDef(state, c)?.cost ?? 99) === 0);
-        if (hasZeroPitch) weaponGoAgain = true;
-        else if (canPitchZero && ai.hand.length >= 2) {
-          // Wait to pitch a 0-cost first, OR swing Kodachi last!
-          score -= 3;
+      if (wDef.effects?.bowLoadArrow) {
+        score = 16 + (wDef.effects.bowDrawOnLoad ? 3 : 1) - wCost;
+      } else if (wDef.power == null && wDef.effects?.ampArcane && !wDef.effects?.dealArcane) {
+        const hasArcaneSpell = allPlayables.some((x) => x.def.effects?.dealArcane || x.def.effects?.blazingAether);
+        score = hasArcaneSpell ? 17 - wCost : -8;
+      } else if (wDef.power == null && wDef.effects?.dealArcane) {
+        score = (wDef.effects.dealArcane + (ai.turnFlags.ampArcane || 0)) * 2.3 - wCost * 0.8;
+      } else {
+        let effectivePower = (wDef.power || 0) + (weapon.powerCounters || 0);
+        for (const wb of ai.turnFlags.nextWeaponBuffs) effectivePower += wb.power || 0;
+        if (
+          wDef.effects?.rosettaThorn &&
+          ai.turnFlags.attackActionsPlayed > 0 &&
+          ai.turnFlags.nonAttackActionsPlayed > 0
+        ) {
+          effectivePower += 2.5;
         }
-      }
-      if (ai.turnFlags.nextWeaponBuffs.some((wb) => wb.grantGoAgain)) weaponGoAgain = true;
 
-      if (wDef.effects?.anothosPitchCheck) {
-        const bigInPitch = ai.pitch.filter((c) => (getCardDef(state, c)?.cost || 0) >= 3).length;
-        if (bigInPitch >= 2) effectivePower += 2;
-      }
+        // Kodachi & conditional weapon Go Again checks
+        let weaponGoAgain = Boolean(wDef.effects?.goAgain);
+        if (wDef.effects?.weaponGoAgainIfPitchCostZero) {
+          const hasZeroPitch = ai.pitch.some((c) => (getCardDef(state, c)?.cost ?? 99) === 0);
+          const canPitchZero = ai.hand.some((c) => (getCardDef(state, c)?.cost ?? 99) === 0);
+          if (hasZeroPitch) weaponGoAgain = true;
+          else if (canPitchZero && ai.hand.length >= 2) {
+            score -= 3;
+          }
+        }
+        if (wDef.effects?.searingEmberblade && ai.turnFlags.draconicAttacksThisChain >= 2) weaponGoAgain = true;
+        if (wDef.effects?.mandibleClaw && ai.turnFlags.discardedSixPlusThisTurn) weaponGoAgain = true;
+        if (ai.turnFlags.nextWeaponBuffs.some((wb) => wb.grantGoAgain)) weaponGoAgain = true;
 
-      score += effectivePower * 1.5 - (wDef.cost || 0) * 0.6;
-      if (weaponGoAgain) score += 6;
-      if (wDef.effects?.dawnbladeCounters) score += 4.5;
-      if (wDef.effects?.nebulaBlade) score += 2.5;
+        if (wDef.effects?.anothosPitchCheck) {
+          const bigInPitch = ai.pitch.filter((c) => (getCardDef(state, c)?.cost || 0) >= 3).length;
+          if (bigInPitch >= 2) effectivePower += 2;
+        }
 
-      // If we have a weapon buff NAA in hand and haven't played it yet, hold weapon swing until after NAA!
-      const hasWeaponBuffNAA = allPlayables.some(
-        (x) => isNonAttackAction(x.def) && x.def.effects?.nextWeaponBuff
-      );
-      if (hasWeaponBuffNAA) score -= 9;
+        score += effectivePower * 1.5 - wCost * 0.6;
+        if (weaponGoAgain) score += 6;
+        if (wDef.effects?.dawnbladeCounters) score += 4.5;
+        if (wDef.effects?.nebulaBlade) score += 2.5;
 
-      // If opponent is on 0 cards and we can save a strong hand card in Arsenal instead of pitching 2 cards for a weak swing
-      if ((wDef.cost || 0) >= 3 && ai.hand.length <= 1 && ai.resources < (wDef.cost || 0)) {
-        score -= 20;
+        const hasWeaponBuffNAA = allPlayables.some(
+          (x) => isNonAttackAction(x.def) && x.def.effects?.nextWeaponBuff
+        );
+        if (hasWeaponBuffNAA) score -= 9;
+
+        if (wCost >= 3 && ai.hand.length <= 1 && ai.resources < wCost) {
+          score -= 20;
+        }
       }
     }
 
@@ -540,6 +623,12 @@ function chooseBestReaction(state, aiIndex) {
   const atkDef = getCardDef(state, link.attackCard);
 
   if (aiIndex === state.turnPlayer) {
+    // Boltyn Hero Attack Reaction: Banish a card from soul to give Go Again if we have a follow-up attack or Raydn!
+    const heroReact = legal.find((a) => a.type === 'ACTIVATE_HERO_REACTION');
+    if (heroReact && countFollowUpAttacks(state, aiIndex) > 0) {
+      return heroReact;
+    }
+
     // Attacker AI: look for reaction that pushes lethal, triggers critical on-hit, or gives strong card draw!
     const reactionActs = legal.filter(
       (a) => a.type === 'PLAY_REACTION' || a.type === 'ACTIVATE_EQUIPMENT_REACTION'
@@ -645,6 +734,96 @@ function chooseBestReaction(state, aiIndex) {
 // =========================================================================
 // 5. ARCANE BARRIER, KATSU TUTOR, AND ARSENAL
 // =========================================================================
+
+function chooseBestSink(state, aiIndex) {
+  const legal = getLegalActions(state, aiIndex);
+  const sinkActs = legal.filter((a) => a.type === 'SINK_TO_BOTTOM');
+  const skipAct = legal.find((a) => a.type === 'SKIP_SINK') || legal[0];
+  if (sinkActs.length === 0) return skipAct;
+
+  const ai = state.players[aiIndex];
+  let worstAct = null;
+  let lowestScore = Infinity;
+
+  for (const act of sinkActs) {
+    const card = ai.hand.find((c) => c.uid === act.cardUid);
+    const def = getCardDef(state, card);
+    const score = (def.power || 0) + (def.defense || 0) + (def.effects?.goAgain ? 2 : 0) + (def.pitch === 3 ? 1.5 : 0);
+    if (score < lowestScore) {
+      lowestScore = score;
+      worstAct = act;
+    }
+  }
+  // Sink if the weakest card is mediocre (score <= 6), otherwise keep hand
+  return worstAct && lowestScore <= 6 ? worstAct : skipAct;
+}
+
+function chooseBestArrowToLoad(state, aiIndex) {
+  const legal = getLegalActions(state, aiIndex);
+  const loadActs = legal.filter((a) => a.type === 'LOAD_ARROW_CARD');
+  if (loadActs.length === 0) return legal[0];
+
+  const ai = state.players[aiIndex];
+  let bestAct = loadActs[0];
+  let bestScore = -Infinity;
+  for (const act of loadActs) {
+    const card = ai.hand.find((c) => c.uid === act.cardUid);
+    const def = getCardDef(state, card);
+    const cost = getCardCost(state, aiIndex, card, 'arsenal');
+    const affordable = getMaxPitchResources(ai, state, [card.uid]) >= cost;
+    const score = (affordable ? 15 : 0) + (def.power || 0) * 1.5 - (def.pitch || 1) * 2;
+    if (score > bestScore) {
+      bestScore = score;
+      bestAct = act;
+    }
+  }
+  return bestAct;
+}
+
+function chooseBestCharge(state, aiIndex) {
+  const legal = getLegalActions(state, aiIndex);
+  const chargeActs = legal.filter((a) => a.type === 'CHARGE_CARD');
+  const doneAct = legal.find((a) => a.type === 'DONE_CHARGE') || legal[0];
+  if (chargeActs.length === 0) return doneAct;
+
+  const ai = state.players[aiIndex];
+  const pc = state.pendingCharge;
+
+  // For V of the Vanguard ("any"), stop after charging 1-2 cards if hand is getting small
+  if (pc.maxCharges > 1 && pc.chargedCards.length >= 2 && ai.hand.length <= 1) {
+    return doneAct;
+  }
+
+  let bestAct = null;
+  let bestScore = -Infinity;
+
+  for (const act of chargeActs) {
+    const card = ai.hand.find((c) => c.uid === act.cardUid);
+    const def = getCardDef(state, card);
+    let score = 0;
+
+    // Strongly prefer charging Yellow (pitch 2) and Light cards (Solflare Bannerets are prime!)
+    if (def.pitch === 2) score += 6;
+    if (def.subtypes?.includes('Light')) score += 2.5;
+    if (def.effects?.solflareDefenseBonus || def.effects?.solflareResourceOnHit) score += 7;
+    if (ai.turnFlags.chargedThisTurn === 0) score += 4;
+
+    // Don't charge away high-power Red finishers if we have a Yellow to charge instead
+    if (def.pitch === 1 && (def.power || 0) >= 4) score -= 3;
+    if (def.type === 'Defense Reaction') score -= 2.5;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestAct = act;
+    }
+  }
+
+  // Only charge if beneficial (score >= 1.5, or first charge of turn for Boltyn/Raydn synergy)
+  if (bestAct && (bestScore >= 1.5 || ai.turnFlags.chargedThisTurn === 0)) {
+    return bestAct;
+  }
+  return doneAct;
+}
 
 function chooseArcaneBarrier(state, aiIndex) {
   const legal = getLegalActions(state, aiIndex);

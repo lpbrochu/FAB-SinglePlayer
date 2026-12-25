@@ -129,7 +129,7 @@
 
   .board-column {
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto minmax(285px, 1fr) auto;
     min-block-size: 0;
     padding: 0.65rem 0.9rem;
     gap: 0.55rem;
@@ -487,27 +487,35 @@
     align-items: flex-end;
     gap: 0.5rem;
     flex-wrap: wrap;
+  }
+
+  .player-hand:not(:empty) {
     min-block-size: calc(var(--card-height) + 6px);
+  }
+
+  .player-hand:empty {
+    min-block-size: 12px;
   }
 
   /* ARENA CENTER */
   .arena-center {
     display: grid;
-    grid-template-rows: 1fr auto;
+    grid-template-rows: minmax(218px, 1fr) auto;
     gap: 0.5rem;
     padding: 0.65rem 0.8rem;
     border-radius: var(--radius-md);
     background: var(--bg-arena);
     border: 1px solid var(--border-subtle);
-    min-block-size: 195px;
+    min-block-size: 285px;
   }
 
   .combat-chain-panel {
     display: flex;
-    align-items: center;
+    align-items: safe center;
     gap: 0.85rem;
     overflow-x: auto;
-    padding-block: 0.25rem;
+    overflow-y: visible;
+    padding-block: 0.35rem;
     scrollbar-gutter: stable;
   }
 
@@ -527,6 +535,7 @@
     background: var(--bg-surface);
     border: 1px solid var(--border-strong);
     flex-shrink: 0;
+    min-block-size: max-content;
   }
 
   .chain-link-active {
@@ -763,7 +772,7 @@
     display: flex;
     flex-direction: column;
     justify-content: flex-end;
-    inline-size: 94px;
+    inline-size: 104px;
     block-size: 62px;
     padding: 0;
     border-radius: var(--radius-sm);
@@ -1353,6 +1362,120 @@
     color: var(--accent-emerald);
     font-weight: 700;
     font-size: 0.8rem;
-    margin-block-top: 0.35rem;
+    margin-block-start: 0.35rem;
+  }
+
+  /* SAVE & RESTORE MODAL */
+  .save-current-card,
+  .save-slot-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+    padding: 0.55rem 0.7rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg-surface-elevated);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .save-slot-autosave {
+    border-color: var(--accent-gold);
+    background: linear-gradient(90deg, var(--accent-gold-dim), var(--bg-surface-elevated));
+  }
+
+  .save-slot-left {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    min-inline-size: 0;
+  }
+
+  .save-thumbs {
+    display: flex;
+    align-items: center;
+    gap: 0.22rem;
+    flex-shrink: 0;
+  }
+
+  .save-hero-thumb {
+    inline-size: 36px;
+    aspect-ratio: 450 / 628;
+    border-radius: 4px;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    background: var(--card-bg);
+  }
+
+  .save-hero-thumb img {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+    object-position: center 18%;
+  }
+
+  .save-vs-dot {
+    font-size: 0.66rem;
+    font-weight: 800;
+    color: var(--text-muted);
+  }
+
+  .save-slot-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.14rem;
+    min-inline-size: 0;
+  }
+
+  .save-slot-title {
+    font-size: 0.82rem;
+    font-weight: 700;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .save-slot-meta {
+    font-size: 0.73rem;
+    color: var(--text-secondary);
+  }
+
+  .save-slots-list {
+    list-style: none;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    max-block-size: 360px;
+    overflow-y: auto;
+    scrollbar-gutter: stable;
+  }
+
+  .save-slot-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.32rem;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    flex-shrink: 0;
+  }
+
+  .save-file-box {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding-block-start: 0.65rem;
+    border-block-start: 1px solid var(--border-subtle);
+  }
+
+  .save-status-msg {
+    min-block-size: 1.25rem;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--accent-emerald);
+  }
+
+  .save-status-error {
+    color: var(--accent-crimson);
   }
 }

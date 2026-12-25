@@ -57,13 +57,17 @@ function createPlayerState(deckObj, playerIndex, rng) {
     deck,
     hand: [],
     arsenal: null,
+    soul: [],
     pitch: [],
     graveyard: [],
     banished: [],
+    intimidated: [],
     resources: 0,
     actionPoints: 0,
     runechants: 0,
     seismicSurges: 0,
+    courageTokens: 0,
+    quickenTokens: 0,
     // Turn-scoped tracking
     turnFlags: createFreshTurnFlags(),
     // Cross-turn lingering effects applied to this player
@@ -93,6 +97,24 @@ function createFreshTurnFlags() {
     ninjaAttacksGoAgain: false,
     noGoAgainThisTurn: false,
     weakenNextAttack: 0,
+    chargedThisTurn: 0,
+    vanguardBonusThisChain: 0,
+    luminaAscensions: 0,
+    yellowCostReduction: 0,
+    solflareResourceOnHit: 0,
+    solflareDefenseBonus: 0,
+    boostsThisTurn: 0,
+    ampArcane: 0,
+    discardedSixPlusThisTurn: false,
+    stealthAttacksThisTurn: 0,
+    redCardsPlayedThisTurn: 0,
+    cardsDrawnThisTurn: 0,
+    draconicAttacksThisChain: 0,
+    bruteAttackBonusThisTurn: 0,
+    nextArrowBuff: { power: 0, dominate: false, goAgain: false },
+    nextBlueAttackBuff: { power: 0, goAgain: false },
+    grantNextLowAttackGoAgain: false,
+    azaleaUsedThisTurn: false,
   };
 }
 
@@ -134,6 +156,9 @@ export function createInitialGameState(playerDeck, aiDeck, options = {}) {
     reactionPriority: firstPlayer,
     consecutivePasses: 0,
     pendingPayment: null, // { playerIndex, costRequired, action, returnStep, pitchedThisPayment }
+    pendingCharge: null,  // { playerIndex, maxCharges, costRequired, action, returnStep, chargedCards, sourceType, equipUids }
+    pendingSink: null,    // { playerIndex, sourceName, returnStep, nextPriority, resetPasses }
+    pendingBowLoad: null, // { playerIndex, weaponUid }
     pendingArcane: null,  // { targetPlayerIndex, sourcePlayerIndex, amount, reason, resumeContext }
     pendingKatsuTutor: null, // { playerIndex }
     winner: null,
@@ -180,7 +205,36 @@ function drawCards(state, playerIndex, count) {
     player.hand.push(player.deck.shift());
     drawn++;
   }
+  if (drawn > 0 && player.turnFlags) {
+    player.turnFlags.cardsDrawnThisTurn = (player.turnFlags.cardsDrawnThisTurn || 0) + drawn;
+  }
   return drawn;
+}
+
+function intimidateOpponent(state, sourcePlayerIndex) {
+  const oppIndex = 1 - sourcePlayerIndex;
+  const opp = state.players[oppIndex];
+  if (opp.hand.length === 0) return;
+  const rIdx = Math.floor(Math.random() * opp.hand.length);
+  const [taken] = opp.hand.splice(rIdx, 1);
+  opp.intimidated.push(taken);
+  addLog(
+    state,
+    `Intimidate! ${opp.name} banished a random card from hand face-down until End of Turn (${opp.hand.length} left in hand).`,
+    'trigger'
+  );
+}
+
+function restoreIntimidatedCards(state) {
+  for (const p of state.players) {
+    if (p.intimidated && p.intimidated.length > 0) {
+      const count = p.intimidated.length;
+      while (p.intimidated.length > 0) {
+        p.hand.push(p.intimidated.shift());
+      }
+      addLog(state, `${p.name} returned ${count} intimidated card(s) to hand.`, 'info');
+    }
+  }
 }
 
 function drawUpToIntellect(state, playerIndex) {
@@ -248,6 +302,33 @@ export function getMaxPitchResources(player, state, excludeUids = []) {
   return total;
 }
 
+function canAffordWithExtraDiscard(player, state, cost, excludeUids = []) {
+  const excluded = new Set(excludeUids);
+  for (const c of player.hand) {
+    if (excluded.has(c.uid)) continue;
+    if (getMaxPitchResources(player, state, [...excludeUids, c.uid]) >= cost) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getWeaponCost(state, playerIndex, weaponInst) {
+  const wDef = getCardDef(state, weaponInst);
+  if (!wDef) return 0;
+  let cost = wDef.cost || 0;
+  const player = state.players[playerIndex];
+  const heroDef = getCardDef(state, player.hero);
+  if (
+    heroDef?.effects?.kassaiHero &&
+    wDef.subtypes?.includes('Sword') &&
+    player.turnFlags.cardsDrawnThisTurn > 0
+  ) {
+    cost = Math.max(0, cost - 1);
+  }
+  return cost;
+}
+
 export function getCardCost(state, playerIndex, cardInst, fromZone = 'hand') {
   const def = getCardDef(state, cardInst);
   if (!def || def.cost == null) return 0;
@@ -259,6 +340,9 @@ export function getCardCost(state, playerIndex, cardInst, fromZone = 'hand') {
   }
   if (def.class === 'Guardian' && def.type === 'Action' && def.subtypes?.includes('Attack')) {
     cost = Math.max(0, cost - player.seismicSurges);
+  }
+  if (def.pitch === 2 && player.turnFlags.yellowCostReduction > 0) {
+    cost = Math.max(0, cost - player.turnFlags.yellowCostReduction);
   }
   return cost;
 }
@@ -291,8 +375,51 @@ export function computeLinkTotals(state, link) {
   if (atkDef?.effects?.nebulaBlade && atkPlayer.turnFlags.arcaneDamageDealtThisTurn > 0) {
     power += 1;
   }
+  if (atkDef?.effects?.weaponBonusIfCharged && atkPlayer.turnFlags.chargedThisTurn > 0) {
+    power += atkDef.effects.weaponBonusIfCharged;
+  }
+  if (atkDef?.type === 'Weapon' && atkPlayer.turnFlags.luminaAscensions > 0) {
+    power += atkPlayer.turnFlags.luminaAscensions;
+  }
+  if (atkPlayer.turnFlags.vanguardBonusThisChain > 0) {
+    power += atkPlayer.turnFlags.vanguardBonusThisChain;
+  }
+  if (atkDef?.effects?.piercing && link.defendingCards.some((d) => d.from === 'equipment')) {
+    power += atkDef.effects.piercing;
+  }
+  if (atkDef?.effects?.cintariSaber) {
+    const defendedByAtk = link.defendingCards.some((d) => {
+      const dd = getCardDef(state, d.card);
+      return dd?.type === 'Action' && dd?.subtypes?.includes('Attack');
+    });
+    if (defendedByAtk) power += 1;
+  }
+  if (atkDef?.effects?.titansFist) {
+    if (atkPlayer.pitch.some((c) => (getCardDef(state, c)?.cost || 0) >= 3)) power += 1;
+  }
+  if (atkDef?.effects?.highRiser && atkPlayer.turnFlags.cardsDrawnThisTurn > 0) {
+    power += 1;
+  }
+  if (atkDef?.effects?.rotwoodReaper && (atkPlayer.turnFlags.nonAttackActionsPlayed > 0 || atkPlayer.runechants > 0)) {
+    power += 2;
+  }
+  if (atkDef?.effects?.rompingClub && atkPlayer.turnFlags.discardedSixPlusThisTurn) {
+    power += 1;
+  }
+  if (atkDef?.effects?.galaxxiBlack && (atkPlayer.turnFlags.nonAttackActionsPlayed > 0 || atkPlayer.banished.length > 0)) {
+    power += 2;
+  }
+  // Ser Boltyn static: if charged this turn, attacks get +1 while defended by an attack action card
+  const atkHeroDef = getCardDef(state, atkPlayer.hero);
+  if (atkHeroDef?.effects?.boltynHero && atkPlayer.turnFlags.chargedThisTurn > 0) {
+    const defendedByAttackAction = link.defendingCards.some((d) => {
+      const dd = getCardDef(state, d.card);
+      return dd?.type === 'Action' && dd?.subtypes?.includes('Attack');
+    });
+    if (defendedByAttackAction) power += 1;
+  }
 
-  let defense = 0;
+  let defense = link.bonusDefense || 0;
   for (const d of link.defendingCards) {
     if (d.from === 'equipment') {
       defense += getEffectiveDefense(state, 1 - link.attackerIndex, d.card);
@@ -318,6 +445,41 @@ export function getLegalActions(state, playerIndex) {
   if (state.step === 'GAME_OVER') return [];
 
   const player = state.players[playerIndex];
+
+  if (state.step === 'SINK_CARD') {
+    if (state.pendingSink?.playerIndex !== playerIndex) return [];
+    const actions = [{ type: 'SKIP_SINK' }];
+    for (const card of player.hand) {
+      actions.push({ type: 'SINK_TO_BOTTOM', cardUid: card.uid });
+    }
+    return actions;
+  }
+
+  if (state.step === 'LOAD_ARROW') {
+    if (state.pendingBowLoad?.playerIndex !== playerIndex) return [];
+    const actions = [];
+    for (const card of player.hand) {
+      if (getCardDef(state, card)?.subtypes?.includes('Arrow')) {
+        actions.push({ type: 'LOAD_ARROW_CARD', cardUid: card.uid });
+      }
+    }
+    return actions.length > 0 ? actions : [{ type: 'SKIP_BOW_LOAD' }];
+  }
+
+  if (state.step === 'CHARGE_SOUL') {
+    if (state.pendingCharge?.playerIndex !== playerIndex) return [];
+    const pc = state.pendingCharge;
+    const actions = [{ type: 'DONE_CHARGE' }];
+    if (pc.chargedCards.length < pc.maxCharges) {
+      for (const card of player.hand) {
+        // Ensure charging this card still leaves enough pitchable resources to pay the card's cost
+        if (getMaxPitchResources(player, state, [card.uid]) >= (pc.costRequired || 0)) {
+          actions.push({ type: 'CHARGE_CARD', cardUid: card.uid });
+        }
+      }
+    }
+    return actions;
+  }
 
   if (state.step === 'PAY_COST') {
     if (state.pendingPayment?.playerIndex !== playerIndex) return [];
@@ -400,6 +562,15 @@ export function getLegalActions(state, playerIndex) {
           }
         }
       }
+      // Ser Boltyn Hero Attack Reaction: Banish a card from soul -> target attack with power > base gains Go Again
+      const heroDef = getCardDef(state, player.hero);
+      if (heroDef?.effects?.boltynHero && player.soul.length > 0 && !link.hasGoAgain) {
+        const totals = computeLinkTotals(state, link);
+        const basePower = getCardDef(state, link.attackCard)?.power || 0;
+        if (totals.power > basePower) {
+          actions.push({ type: 'ACTIVATE_HERO_REACTION' });
+        }
+      }
     } else {
       // Defense Reactions from Hand or Arsenal
       const atkDef = getCardDef(state, link.attackCard);
@@ -465,20 +636,36 @@ export function getLegalActions(state, playerIndex) {
       for (const { card, from } of sources) {
         const def = getCardDef(state, card);
         if (def?.type !== 'Action') continue;
+        if (def.effects?.requiresBoostsThisTurn && player.turnFlags.boostsThisTurn < def.effects.requiresBoostsThisTurn) {
+          continue;
+        }
         const cost = getCardCost(state, playerIndex, card, from);
         const exclude = from === 'hand' ? [card.uid] : [];
+        if (def.effects?.discardRandomCard) {
+          if (canAffordWithExtraDiscard(player, state, cost, exclude)) {
+            actions.push({ type: 'PLAY_ACTION_CARD', cardUid: card.uid, from });
+          }
+          continue;
+        }
         if (getMaxPitchResources(player, state, exclude) >= cost) {
           actions.push({ type: 'PLAY_ACTION_CARD', cardUid: card.uid, from });
         }
       }
 
-      // Weapons (physical attacks or arcane staff abilities)
+      // Weapons (physical attacks, bows, or arcane/amp staffs)
       for (const w of player.weapons) {
-        const maxSwings = 1 + (w.extraSwings || 0);
+        const def = getCardDef(state, w);
+        if (def?.effects?.isInstantWeapon) continue; // Handled below (0 AP)
+        const maxSwings = (def?.effects?.twicePerTurn ? 2 : 1) + (w.extraSwings || 0);
         if (w.usedThisTurn < maxSwings) {
-          const def = getCardDef(state, w);
-          if (def?.power == null && !def?.effects?.dealArcane) continue;
-          const cost = def?.cost || 0;
+          if (def?.effects?.bowLoadArrow) {
+            if (player.arsenal || !player.hand.some((c) => getCardDef(state, c)?.subtypes?.includes('Arrow'))) {
+              continue;
+            }
+          } else if (def?.power == null && !def?.effects?.dealArcane && !def?.effects?.ampArcane) {
+            continue;
+          }
+          const cost = getWeaponCost(state, playerIndex, w);
           if (getMaxPitchResources(player, state) >= cost) {
             actions.push({ type: 'ATTACK_WEAPON', cardUid: w.uid });
           }
@@ -492,6 +679,13 @@ export function getLegalActions(state, playerIndex) {
         if (getMaxPitchResources(player, state) >= (ha.cost || 0)) {
           actions.push({ type: 'ACTIVATE_HERO' });
         }
+      } else if (
+        heroDef?.effects?.azaleaHero &&
+        !player.turnFlags.azaleaUsedThisTurn &&
+        player.arsenal &&
+        player.deck.length > 0
+      ) {
+        actions.push({ type: 'ACTIVATE_HERO' });
       }
 
       // Equipment Actions
@@ -501,7 +695,9 @@ export function getLegalActions(state, playerIndex) {
         const ea = eqDef?.effects?.equipAction;
         if (!ea) continue;
         if (ea.oncePerTurn && eq.usedThisTurn > 0) continue;
+        if (ea.banishSoul && player.soul.length < ea.banishSoul) continue;
         if (ea.requiresWeaponHit && !player.turnFlags.weaponHitThisTurn) continue;
+        if (ea.requiresBoostThisTurn && player.turnFlags.boostsThisTurn < 1) continue;
         if (
           ea.requiresAttackAndNonAttack &&
           !(player.turnFlags.attackActionsPlayed > 0 && player.turnFlags.nonAttackActionsPlayed > 0)
@@ -511,6 +707,25 @@ export function getLegalActions(state, playerIndex) {
         if (getMaxPitchResources(player, state) >= (ea.cost || 0)) {
           actions.push({ type: 'ACTIVATE_EQUIPMENT', cardUid: eq.uid });
         }
+      }
+    }
+
+    // Instant Weapons (Voltaire, Shiver, Barbed Castaway, Crucible of Aetherweave, Waning Moon, Aphrodias, Volzar) cost 0 AP!
+    for (const w of player.weapons) {
+      const def = getCardDef(state, w);
+      if (!def?.effects?.isInstantWeapon) continue;
+      const maxSwings = (def?.effects?.twicePerTurn ? 2 : 1) + (w.extraSwings || 0);
+      if (w.usedThisTurn >= maxSwings) continue;
+      if (def.effects?.bowLoadArrow) {
+        if (player.arsenal || !player.hand.some((c) => getCardDef(state, c)?.subtypes?.includes('Arrow'))) {
+          continue;
+        }
+      } else if (def.power == null && !def.effects?.dealArcane && !def.effects?.ampArcane) {
+        continue;
+      }
+      const cost = getWeaponCost(state, playerIndex, w);
+      if (getMaxPitchResources(player, state) >= cost) {
+        actions.push({ type: 'ATTACK_WEAPON', cardUid: w.uid });
       }
     }
 
@@ -619,12 +834,28 @@ export function applyAction(state, playerIndex, action) {
   if (next.step === 'GAME_OVER') return next;
 
   switch (action.type) {
+    case 'SINK_TO_BOTTOM':
+      return handleSinkCard(next, playerIndex, action.cardUid);
+    case 'SKIP_SINK':
+      return handleSkipSink(next, playerIndex);
+    case 'LOAD_ARROW_CARD':
+      return handleLoadArrowCard(next, playerIndex, action.cardUid);
+    case 'SKIP_BOW_LOAD':
+      next.pendingBowLoad = null;
+      next.step = 'ACTION';
+      return next;
+    case 'CHARGE_CARD':
+      return handleChargeCard(next, playerIndex, action.cardUid);
+    case 'DONE_CHARGE':
+      return finishChargeSoul(next);
     case 'PITCH_CARD':
       return handlePitchCard(next, playerIndex, action.cardUid);
     case 'CANCEL_PAYMENT':
       return handleCancelPayment(next);
     case 'ACTIVATE_TUNIC':
       return handleActivateTunic(next, playerIndex, action.cardUid);
+    case 'ACTIVATE_HERO_REACTION':
+      return handleActivateHeroReaction(next, playerIndex);
     case 'PLAY_ACTION_CARD':
     case 'ATTACK_WEAPON':
     case 'ACTIVATE_HERO':
@@ -656,6 +887,195 @@ export function applyAction(state, playerIndex, action) {
     default:
       return next;
   }
+}
+
+function handleSinkCard(state, playerIndex, cardUid) {
+  const ps = state.pendingSink;
+  if (!ps || ps.playerIndex !== playerIndex) return state;
+  const player = state.players[playerIndex];
+  const idx = player.hand.findIndex((c) => c.uid === cardUid);
+  if (idx < 0) return state;
+
+  const [sunk] = player.hand.splice(idx, 1);
+  player.deck.push(sunk);
+  const drew = drawCards(state, playerIndex, 1);
+  addLog(
+    state,
+    `${player.name} put ${getCardDef(state, sunk).name} on the bottom of their deck${drew ? ' and drew a card' : ''} (${ps.sourceName}).`,
+    'trigger'
+  );
+  return resumeAfterSink(state);
+}
+
+function handleSkipSink(state, playerIndex) {
+  const ps = state.pendingSink;
+  if (!ps || ps.playerIndex !== playerIndex) return state;
+  addLog(state, `${state.players[playerIndex].name} chose not to put a card on bottom (${ps.sourceName}).`, 'info');
+  return resumeAfterSink(state);
+}
+
+function resumeAfterSink(state) {
+  const ps = state.pendingSink;
+  state.pendingSink = null;
+  if (ps.resetPasses) state.consecutivePasses = 0;
+  if (ps.nextPriority != null) state.reactionPriority = ps.nextPriority;
+  state.step = ps.returnStep;
+  return state;
+}
+
+function applyBowLoadArrow(state, playerIndex, weapon, arrowCard) {
+  const player = state.players[playerIndex];
+  const wDef = getCardDef(state, weapon);
+  const aDef = getCardDef(state, arrowCard);
+  player.arsenal = arrowCard;
+  addLog(state, `${player.name} loaded ${aDef.name} into Arsenal with ${wDef.name}!`, 'action');
+
+  if (wDef?.effects?.bowDrawOnLoad) {
+    drawCards(state, playerIndex, wDef.effects.bowDrawOnLoad);
+    addLog(state, `${wDef.name}: ${player.name} drew a card!`, 'trigger');
+  }
+  if (wDef?.effects?.bowArrowPowerBonus) {
+    player.turnFlags.nextArrowBuff.power += wDef.effects.bowArrowPowerBonus;
+  }
+  if (wDef?.effects?.bowArrowGoAgain) {
+    player.turnFlags.nextArrowBuff.goAgain = true;
+  }
+  if (!wDef?.effects?.isInstantWeapon && wDef?.effects?.goAgain && !player.turnFlags.noGoAgainThisTurn) {
+    player.actionPoints += 1;
+  }
+  state.pendingBowLoad = null;
+  state.step = 'ACTION';
+  return state;
+}
+
+function handleLoadArrowCard(state, playerIndex, cardUid) {
+  const pb = state.pendingBowLoad;
+  if (!pb || pb.playerIndex !== playerIndex) return state;
+  const player = state.players[playerIndex];
+  const idx = player.hand.findIndex((c) => c.uid === cardUid);
+  if (idx < 0) return state;
+  const weapon = player.weapons.find((w) => w.uid === pb.weaponUid);
+  const [arrowCard] = player.hand.splice(idx, 1);
+  return applyBowLoadArrow(state, playerIndex, weapon, arrowCard);
+}
+
+function handleChargeCard(state, playerIndex, cardUid) {
+  const pc = state.pendingCharge;
+  if (!pc || pc.playerIndex !== playerIndex) return state;
+
+  const player = state.players[playerIndex];
+  const idx = player.hand.findIndex((c) => c.uid === cardUid);
+  if (idx < 0) return state;
+  if (getMaxPitchResources(player, state, [cardUid]) < (pc.costRequired || 0)) return state;
+
+  const [charged] = player.hand.splice(idx, 1);
+  const def = getCardDef(state, charged);
+  player.soul.push(charged);
+  player.turnFlags.chargedThisTurn += 1;
+  pc.chargedCards.push(charged);
+
+  addLog(state, `${player.name} charged ${def.name} into their Soul (Soul: ${player.soul.length}).`, 'trigger');
+
+  // Solflare triggers when charged to soul
+  if (def?.effects?.solflareDefenseBonus) {
+    player.turnFlags.solflareDefenseBonus += def.effects.solflareDefenseBonus;
+    addLog(state, `Solflare (${def.name}): Next action card defending this turn gets +1 Defense.`, 'trigger');
+  }
+  if (def?.effects?.solflareResourceOnHit) {
+    player.turnFlags.solflareResourceOnHit += def.effects.solflareResourceOnHit;
+    addLog(state, `Solflare (${def.name}): Next time you hit this turn, gain +1 resource.`, 'trigger');
+  }
+
+  // Check if max charges reached or no more chargeable cards remain
+  const canChargeMore =
+    pc.chargedCards.length < pc.maxCharges &&
+    player.hand.some((c) => getMaxPitchResources(player, state, [c.uid]) >= (pc.costRequired || 0));
+
+  if (!canChargeMore) {
+    return finishChargeSoul(state);
+  }
+  return state;
+}
+
+function finishChargeSoul(state) {
+  const pc = state.pendingCharge;
+  if (!pc) return state;
+  state.pendingCharge = null;
+
+  const player = state.players[pc.playerIndex];
+  const chargedYellow = pc.chargedCards.some((c) => getCardDef(state, c)?.pitch === 2);
+  const chargedLightCount = pc.chargedCards.filter((c) => {
+    const d = getCardDef(state, c);
+    return d?.subtypes?.includes('Light') || d?.class === 'Light';
+  }).length;
+
+  if (pc.sourceType === 'defend_equip') {
+    const eq = player.equipment.find((e) => e.uid === pc.equipUid);
+    const eqDef = getCardDef(state, eq);
+    if (chargedYellow && eqDef?.effects) {
+      if (eqDef.effects.chargeYellowDraw) {
+        drawCards(state, pc.playerIndex, eqDef.effects.chargeYellowDraw);
+        addLog(state, `${eqDef.name}: Yellow card charged — ${player.name} drew a card!`, 'trigger');
+      }
+      if (eqDef.effects.chargeYellowCourage) {
+        player.courageTokens += eqDef.effects.chargeYellowCourage;
+        addLog(state, `${eqDef.name}: Yellow card charged — created a Courage token!`, 'trigger');
+      }
+      if (eqDef.effects.chargeYellowQuicken) {
+        player.quickenTokens += eqDef.effects.chargeYellowQuicken;
+        addLog(state, `${eqDef.name}: Yellow card charged — created a Quicken token!`, 'trigger');
+      }
+    }
+    state.step = 'REACTION';
+    state.reactionPriority = state.turnPlayer;
+    state.consecutivePasses = 0;
+    return state;
+  }
+
+  // Resume playing the card that triggered Charge
+  const action = pc.action;
+  action._chargedCount = pc.chargedCards.length;
+  action._chargedYellow = chargedYellow;
+  action._chargedLightCount = chargedLightCount;
+
+  state.step = pc.returnStep;
+  if (player.resources >= pc.costRequired) {
+    return executePaidAction(state, pc.playerIndex, action, pc.costRequired);
+  }
+
+  state.pendingPayment = {
+    playerIndex: pc.playerIndex,
+    costRequired: pc.costRequired,
+    action,
+    returnStep: pc.returnStep,
+    pitchedCount: 0,
+  };
+  state.step = 'PAY_COST';
+  return state;
+}
+
+function handleActivateHeroReaction(state, playerIndex) {
+  if (state.step !== 'REACTION' || state.reactionPriority !== playerIndex) return state;
+  const player = state.players[playerIndex];
+  const link = getActiveChainLink(state);
+  const heroDef = getCardDef(state, player.hero);
+  if (!link || !heroDef?.effects?.boltynHero || player.soul.length === 0) return state;
+
+  const totals = computeLinkTotals(state, link);
+  const basePower = getCardDef(state, link.attackCard)?.power || 0;
+  if (totals.power <= basePower) return state;
+
+  const banished = player.soul.pop();
+  player.banished.push(banished);
+  link.hasGoAgain = true;
+  state.consecutivePasses = 0;
+  state.reactionPriority = 1 - playerIndex;
+  addLog(
+    state,
+    `${heroDef.name} banished ${getCardDef(state, banished).name} from Soul: ${getCardDef(state, link.attackCard).name} gains Go Again!`,
+    'reaction'
+  );
+  return state;
 }
 
 function handlePitchCard(state, playerIndex, cardUid) {
@@ -730,6 +1150,26 @@ function initiateCostOrExecute(state, playerIndex, action) {
     player.arsenal = null;
   }
 
+  // Check if the played card has an optional "charge your soul" additional cost
+  if (action._stagedCard) {
+    const stagedDef = getCardDef(state, action._stagedCard);
+    const chargeSpec = stagedDef?.effects?.chargeSoul;
+    if (chargeSpec && player.hand.some((c) => getMaxPitchResources(player, state, [c.uid]) >= cost)) {
+      state.pendingCharge = {
+        playerIndex,
+        maxCharges: chargeSpec === 'any' ? 99 : Number(chargeSpec),
+        costRequired: cost,
+        action,
+        returnStep: state.step,
+        chargedCards: [],
+        sourceType: 'play',
+        equipUid: null,
+      };
+      state.step = 'CHARGE_SOUL';
+      return state;
+    }
+  }
+
   if (player.resources >= cost) {
     return executePaidAction(state, playerIndex, action, cost);
   }
@@ -756,7 +1196,7 @@ function computeActionCost(state, playerIndex, action) {
   }
   if (action.type === 'ATTACK_WEAPON') {
     const w = player.weapons.find((x) => x.uid === action.cardUid);
-    return getCardDef(state, w)?.cost || 0;
+    return getWeaponCost(state, playerIndex, w);
   }
   if (action.type === 'ACTIVATE_HERO') {
     return getCardDef(state, player.hero)?.effects?.heroAction?.cost || 0;
@@ -780,6 +1220,33 @@ function executePaidAction(state, playerIndex, action, cost) {
       player.actionPoints = Math.max(0, player.actionPoints - 1);
     }
 
+    const hadRedBefore = player.turnFlags.redCardsPlayedThisTurn > 0;
+    if (def.pitch === 1) {
+      player.turnFlags.redCardsPlayedThisTurn += 1;
+    }
+
+    // Additional cost: discard a random card (Brute: Bloodrush Bellow, Swing Big, Alpha Rampage, Savage Feast, etc.)
+    let discardedSixPlusNow = false;
+    if (def.effects?.discardRandomCard && player.hand.length > 0) {
+      const rIdx = Math.floor(Math.random() * player.hand.length);
+      const [disc] = player.hand.splice(rIdx, 1);
+      const discDef = getCardDef(state, disc);
+      player.graveyard.push(disc);
+      const isSix = (discDef?.power || 0) >= 6;
+      addLog(
+        state,
+        `${player.name} discarded ${discDef?.name || 'a card'} at random${isSix ? ' (6+ Power!)' : ''}.`,
+        'trigger'
+      );
+      if (isSix) {
+        discardedSixPlusNow = true;
+        player.turnFlags.discardedSixPlusThisTurn = true;
+        if (getCardDef(state, player.hero)?.effects?.rhinarHero) {
+          intimidateOpponent(state, playerIndex);
+        }
+      }
+    }
+
     // Viserai trigger when playing Runeblade card after a non-attack action
     const heroDef = getCardDef(state, player.hero);
     if (
@@ -795,7 +1262,7 @@ function executePaidAction(state, playerIndex, action, cost) {
       if (!isInstant && state.chainOpen) closeCombatChain(state);
       if (!isInstant) player.turnFlags.nonAttackActionsPlayed += 1;
       player.graveyard.push(card);
-      return resolveNonAttackAction(state, playerIndex, card, def);
+      return resolveNonAttackAction(state, playerIndex, card, def, { discardedSixPlusNow });
     }
 
     // Attack Action Card!
@@ -803,18 +1270,53 @@ function executePaidAction(state, playerIndex, action, cost) {
       player.seismicSurges = 0; // Seismic Surge consumed
     }
     player.turnFlags.attackActionsPlayed += 1;
-    return declareAttack(state, playerIndex, card);
+    return declareAttack(state, playerIndex, card, {
+      chargedCount: action._chargedCount || 0,
+      chargedYellow: Boolean(action._chargedYellow),
+      chargedLightCount: action._chargedLightCount || 0,
+      fromZone: action.from,
+      hadRedBefore,
+    });
   }
 
   if (action.type === 'ATTACK_WEAPON') {
     const weapon = player.weapons.find((w) => w.uid === action.cardUid);
     if (!weapon) return state;
     const wDef = getCardDef(state, weapon);
-    player.actionPoints = Math.max(0, player.actionPoints - 1);
+    if (!wDef?.effects?.isInstantWeapon) {
+      player.actionPoints = Math.max(0, player.actionPoints - 1);
+    }
     weapon.usedThisTurn += 1;
+
+    // Ranger Bow: load an Arrow from hand into empty Arsenal
+    if (wDef?.effects?.bowLoadArrow) {
+      const arrows = player.hand.filter((c) => getCardDef(state, c)?.subtypes?.includes('Arrow'));
+      if (arrows.length === 0) return state;
+      if (arrows.length === 1) {
+        const idx = player.hand.findIndex((c) => c.uid === arrows[0].uid);
+        const [arrowCard] = player.hand.splice(idx, 1);
+        return applyBowLoadArrow(state, playerIndex, weapon, arrowCard);
+      }
+      state.pendingBowLoad = { playerIndex, weaponUid: weapon.uid };
+      state.step = 'LOAD_ARROW';
+      return state;
+    }
+
+    // Amp-only Staffs (Crucible of Aetherweave, Staff of Verdant Shoots, Volzar)
+    if (wDef?.power == null && !wDef?.effects?.dealArcane && wDef?.effects?.ampArcane) {
+      player.turnFlags.ampArcane += wDef.effects.ampArcane;
+      if (!wDef.effects.isInstantWeapon && wDef.effects.goAgain && !player.turnFlags.noGoAgainThisTurn) {
+        player.actionPoints += 1;
+      }
+      addLog(state, `${player.name} activated ${wDef.name}: Amp +${wDef.effects.ampArcane} Arcane!`, 'action');
+      return state;
+    }
+
     if (wDef?.power == null && wDef?.effects?.dealArcane) {
-      addLog(state, `${player.name} activated ${wDef.name} for ${wDef.effects.dealArcane} Arcane damage!`, 'arcane');
-      return triggerArcaneDamage(state, playerIndex, 1 - playerIndex, wDef.effects.dealArcane, wDef.name, {
+      const totalArc = wDef.effects.dealArcane + (player.turnFlags.ampArcane || 0);
+      player.turnFlags.ampArcane = 0;
+      addLog(state, `${player.name} activated ${wDef.name} for ${totalArc} Arcane damage!`, 'arcane');
+      return triggerArcaneDamage(state, playerIndex, 1 - playerIndex, totalArc, wDef.name, {
         nextStep: 'ACTION',
       });
     }
@@ -826,9 +1328,40 @@ function executePaidAction(state, playerIndex, action, cost) {
   }
 
   if (action.type === 'ACTIVATE_HERO') {
+    const heroDef = getCardDef(state, player.hero);
+    if (heroDef?.effects?.azaleaHero) {
+      if (!player.arsenal || player.deck.length === 0) return state;
+      player.actionPoints = Math.max(0, player.actionPoints - 1);
+      if (!player.turnFlags.noGoAgainThisTurn) player.actionPoints += 1;
+      player.turnFlags.azaleaUsedThisTurn = true;
+
+      const oldArs = player.arsenal;
+      player.deck.push(oldArs);
+      const topCard = player.deck.shift();
+      const topDef = getCardDef(state, topCard);
+      if (topDef?.subtypes?.includes('Arrow')) {
+        player.arsenal = topCard;
+        player.turnFlags.nextArrowBuff.dominate = true;
+        addLog(
+          state,
+          `Azalea cycled ${getCardDef(state, oldArs).name} -> revealed ${topDef.name} (Arrow) into Arsenal with Dominate!`,
+          'trigger'
+        );
+      } else {
+        player.deck.unshift(topCard);
+        player.arsenal = null;
+        addLog(
+          state,
+          `Azalea cycled ${getCardDef(state, oldArs).name} to bottom of deck (top card was not an Arrow).`,
+          'info'
+        );
+      }
+      return state;
+    }
+
     if (state.chainOpen) closeCombatChain(state);
     player.actionPoints = Math.max(0, player.actionPoints - 1);
-    const ha = getCardDef(state, player.hero).effects.heroAction;
+    const ha = heroDef.effects.heroAction;
     if (ha.goAgain && !player.turnFlags.noGoAgainThisTurn) player.actionPoints += 1;
     if (ha.grantDominate) {
       player.turnFlags.nextAttackBuffs.push({
@@ -837,7 +1370,7 @@ function executePaidAction(state, playerIndex, action, cost) {
         power: 0,
       });
     }
-    addLog(state, `${player.name} activated ${getCardDef(state, player.hero).name}: Next Cost ${ha.nextAttackMinCost}+ attack gains Dominate.`, 'action');
+    addLog(state, `${player.name} activated ${heroDef.name}: Next Cost ${ha.nextAttackMinCost}+ attack gains Dominate.`, 'action');
     return state;
   }
 
@@ -852,6 +1385,14 @@ function executePaidAction(state, playerIndex, action, cost) {
     if (ea.destroySelf) {
       eq.destroyed = true;
       player.graveyard.push({ ...eq });
+    }
+    if (ea.banishSoul && player.soul.length >= ea.banishSoul) {
+      for (let i = 0; i < ea.banishSoul; i++) {
+        player.banished.push(player.soul.pop());
+      }
+    }
+    if (ea.yellowCostReduction) {
+      player.turnFlags.yellowCostReduction += ea.yellowCostReduction;
     }
     if (ea.goAgain && !player.turnFlags.noGoAgainThisTurn) {
       player.actionPoints += 1;
@@ -877,6 +1418,18 @@ function executePaidAction(state, playerIndex, action, cost) {
     }
     if (ea.gainResources) {
       player.resources += ea.gainResources;
+    }
+    if (ea.ampArcane) {
+      player.turnFlags.ampArcane += ea.ampArcane;
+    }
+    if (ea.grantNextLowAttackGoAgain) {
+      player.turnFlags.grantNextLowAttackGoAgain = true;
+    }
+    if (ea.gainActionPoint && !player.turnFlags.noGoAgainThisTurn) {
+      player.actionPoints += ea.gainActionPoint;
+    }
+    if (ea.nextArrowPowerBonus) {
+      player.turnFlags.nextArrowBuff.power += ea.nextArrowPowerBonus;
     }
     addLog(state, `${player.name} activated ${eqDef.name}.`, 'action');
     return state;
@@ -905,16 +1458,48 @@ function executePaidAction(state, playerIndex, action, cost) {
   return state;
 }
 
-function resolveNonAttackAction(state, playerIndex, card, def) {
+function resolveNonAttackAction(state, playerIndex, card, def, extraMeta = {}) {
   const player = state.players[playerIndex];
   const fx = def.effects || {};
   const pitchIdx = (def.pitch || 1) - 1;
 
   addLog(state, `${player.name} played ${def.name} (${PITCH_COLOR[def.pitch] || def.type}).`, 'action');
 
+  if (fx.bloodrushBellow) {
+    player.turnFlags.bruteAttackBonusThisTurn += 2;
+    if (extraMeta.discardedSixPlusNow) {
+      drawCards(state, playerIndex, 2);
+      addLog(state, `Bloodrush Bellow discarded 6+ power: Brute attacks get +2 Power this turn & drew 2 cards!`, 'trigger');
+    } else {
+      addLog(state, `Bloodrush Bellow: Brute attacks get +2 Power this turn!`, 'trigger');
+    }
+  }
+  if (fx.intimidate) {
+    intimidateOpponent(state, playerIndex);
+  }
+  if (fx.nextArrowBuff) {
+    player.turnFlags.nextArrowBuff.power += fx.nextArrowBuff.power || 0;
+  }
+
   if (fx.gainLife) {
     player.life += fx.gainLife;
     addLog(state, `${player.name} gained ${fx.gainLife} Life (now ${player.life}).`, 'trigger');
+  }
+  if (fx.luminaAscension) {
+    player.turnFlags.luminaAscensions += 1;
+    if (player.soul.length > 0) {
+      const banished = player.soul.pop();
+      player.banished.push(banished);
+      for (const w of player.weapons) w.extraSwings += 1;
+      player.turnFlags.nextWeaponBuffs.push({ grantGoAgain: true, power: 0 });
+      addLog(
+        state,
+        `Lumina Ascension banished ${getCardDef(state, banished).name} from Soul: weapons get +1 Power, Go Again, and an extra swing!`,
+        'trigger'
+      );
+    } else {
+      addLog(state, `Lumina Ascension: weapons get +1 Power and soul-charge on hit this turn.`, 'trigger');
+    }
   }
   if (fx.draw) drawCards(state, playerIndex, fx.draw);
   if (fx.createSeismicSurge) player.seismicSurges += fx.createSeismicSurge;
@@ -963,15 +1548,30 @@ function resolveNonAttackAction(state, playerIndex, card, def) {
     player.actionPoints += 1;
   }
 
-  if (fx.dealArcane) {
-    return triggerArcaneDamage(state, playerIndex, 1 - playerIndex, fx.dealArcane, def.name, {
-      nextStep: 'ACTION',
-    });
+  let baseArcane = fx.dealArcane || 0;
+  if (fx.blazingAether) {
+    baseArcane = player.turnFlags.arcaneDamageDealtThisTurn || 0;
+  }
+
+  if (baseArcane > 0 || fx.blazingAether) {
+    const totalArcane = baseArcane + (player.turnFlags.ampArcane || 0);
+    player.turnFlags.ampArcane = 0;
+    if (fx.aetherFlareAmp) {
+      // Queue Aether Flare amp based on damage dealt (up to totalArcane)
+      player.turnFlags.ampArcane += Math.max(0, totalArcane);
+    }
+    if (totalArcane > 0) {
+      return triggerArcaneDamage(state, playerIndex, 1 - playerIndex, totalArcane, def.name, {
+        nextStep: 'ACTION',
+      });
+    }
+  } else if (fx.ampArcane) {
+    player.turnFlags.ampArcane += fx.ampArcane;
   }
   return state;
 }
 
-function declareAttack(state, attackerIndex, attackCard) {
+function declareAttack(state, attackerIndex, attackCard, chargeMeta = {}) {
   const atkPlayer = state.players[attackerIndex];
   const defPlayer = state.players[1 - attackerIndex];
   const def = getCardDef(state, attackCard);
@@ -989,12 +1589,151 @@ function declareAttack(state, attackerIndex, attackCard) {
   let drawOnHit = fx.drawOnHit || 0;
   let runechantsOnHit = fx.runechantsOnHit || 0;
   let crushDiscard = fx.crushDiscard || 0;
+  let putIntoSoulOnHit = false;
 
-  // Ira 2nd attack each turn +1 power
+  // Consume Courage and Quicken tokens on attack
+  if (atkPlayer.courageTokens > 0) {
+    bonusPower += atkPlayer.courageTokens;
+    addLog(state, `${atkPlayer.name} consumed ${atkPlayer.courageTokens} Courage token(s) (+${atkPlayer.courageTokens} Power).`, 'trigger');
+    atkPlayer.courageTokens = 0;
+  }
+  if (atkPlayer.quickenTokens > 0) {
+    hasGoAgain = true;
+    atkPlayer.quickenTokens -= 1;
+    addLog(state, `${atkPlayer.name} consumed a Quicken token (Go Again).`, 'trigger');
+  }
+
+  // Charge & Soul attack payoffs
+  const chargedThisTurn = atkPlayer.turnFlags.chargedThisTurn > 0;
+  if (fx.bonusPowerIfYellowCharged && chargeMeta.chargedYellow) {
+    bonusPower += fx.bonusPowerIfYellowCharged;
+  }
+  if (fx.goAgainOnHitIfYellowCharged && chargeMeta.chargedYellow) {
+    goAgainOnHit = true;
+  }
+  if (fx.drawOnHitIfCharged && chargedThisTurn) {
+    drawOnHit += fx.drawOnHitIfCharged;
+  }
+  if (fx.putIntoSoulOnHitIfCharged && chargedThisTurn) {
+    putIntoSoulOnHit = true;
+  }
+  if (fx.goAgainIfCharged && chargedThisTurn) {
+    hasGoAgain = true;
+  }
+  if (fx.bonusPowerIfCharged && chargedThisTurn) {
+    bonusPower += fx.bonusPowerIfCharged;
+  }
+  if (fx.vanguardLightChainBonus && chargeMeta.chargedLightCount > 0) {
+    atkPlayer.turnFlags.vanguardBonusThisChain += chargeMeta.chargedLightCount;
+    addLog(
+      state,
+      `V of the Vanguard: attacks this combat chain get +${chargeMeta.chargedLightCount} Power!`,
+      'trigger'
+    );
+  }
+
+  // Mechanologist Boost: banish top card of deck; if Mechanologist, attack gains Go Again!
+  if (fx.boost && atkPlayer.deck.length > 0) {
+    atkPlayer.turnFlags.boostsThisTurn += 1;
+    const boosted = atkPlayer.deck.shift();
+    const bDef = getCardDef(state, boosted);
+    atkPlayer.banished.push(boosted);
+    if (bDef?.class === 'Mechanologist') {
+      hasGoAgain = true;
+      addLog(state, `Boost banished ${bDef.name} (Mechanologist) — ${def.name} gains Go Again!`, 'trigger');
+    } else {
+      addLog(state, `Boost banished ${bDef?.name || 'card'} (not Mechanologist).`, 'info');
+    }
+  }
+
+  // Ira 2nd attack each turn +1 power & Arakni 1st Stealth attack Go Again
   const heroDef = getCardDef(state, atkPlayer.hero);
   if (heroDef?.effects?.secondAttackBonus && atkPlayer.turnFlags.attacksThisTurn === 2) {
     bonusPower += heroDef.effects.secondAttackBonus;
     addLog(state, `${heroDef.name} grants +1 power to the second attack this turn!`, 'trigger');
+  }
+  if (fx.stealth) {
+    atkPlayer.turnFlags.stealthAttacksThisTurn += 1;
+    if (heroDef?.effects?.firstStealthGoAgain && atkPlayer.turnFlags.stealthAttacksThisTurn === 1) {
+      hasGoAgain = true;
+      addLog(state, `${heroDef.name}: First Stealth attack gains Go Again!`, 'trigger');
+    }
+  }
+
+  // Brute Bloodrush Bellow turn-wide bonus & Intimidate on attack
+  if (def.class === 'Brute' && atkPlayer.turnFlags.bruteAttackBonusThisTurn > 0) {
+    bonusPower += atkPlayer.turnFlags.bruteAttackBonusThisTurn;
+  }
+  if (fx.intimidate) {
+    intimidateOpponent(state, attackerIndex);
+  }
+  if (fx.ravenousMeataxe) {
+    drawCards(state, attackerIndex, 1);
+    if (atkPlayer.hand.length > 0) {
+      const rIdx = Math.floor(Math.random() * atkPlayer.hand.length);
+      const [disc] = atkPlayer.hand.splice(rIdx, 1);
+      const discDef = getCardDef(state, disc);
+      atkPlayer.graveyard.push(disc);
+      if ((discDef?.power || 0) >= 6) {
+        bonusPower += 2;
+        atkPlayer.turnFlags.discardedSixPlusThisTurn = true;
+        addLog(state, `Ravenous Meataxe drew & discarded ${discDef.name} (6+ Power): +2 Power!`, 'trigger');
+      } else {
+        addLog(state, `Ravenous Meataxe drew & discarded ${discDef?.name || 'a card'}.`, 'info');
+      }
+    }
+  }
+
+  // Draconic tracking & Searing Emberblade / Blaze Headlong / Obsidian Fire Vein
+  const priorDraconic = atkPlayer.turnFlags.draconicAttacksThisChain;
+  if (def.subtypes?.includes('Draconic')) {
+    atkPlayer.turnFlags.draconicAttacksThisChain += 1;
+  }
+  if (fx.goAgainIfAnotherRedPlayed && chargeMeta.hadRedBefore) {
+    hasGoAgain = true;
+  }
+  if (fx.searingEmberblade && priorDraconic >= 2) {
+    hasGoAgain = true;
+  }
+  if (fx.obsidianFireVein && priorDraconic >= 1) {
+    bonusPower += 1;
+    hasGoAgain = true;
+  }
+  if (fx.mandibleClaw && atkPlayer.turnFlags.discardedSixPlusThisTurn) {
+    hasGoAgain = true;
+  }
+  if (fx.luminarisWeapon && atkPlayer.pitch.some((c) => getCardDef(state, c)?.pitch === 2)) {
+    hasGoAgain = true;
+  }
+  if (fx.stormOfSandikai && atkPlayer.turnFlags.redCardsPlayedThisTurn > 0) {
+    hasGoAgain = true;
+  }
+
+  // Beckoning Mistblade blue attack buff
+  if (def.type === 'Action' && def.pitch === 3 && (atkPlayer.turnFlags.nextBlueAttackBuff.power > 0 || atkPlayer.turnFlags.nextBlueAttackBuff.goAgain)) {
+    bonusPower += atkPlayer.turnFlags.nextBlueAttackBuff.power;
+    if (atkPlayer.turnFlags.nextBlueAttackBuff.goAgain) hasGoAgain = true;
+    atkPlayer.turnFlags.nextBlueAttackBuff = { power: 0, goAgain: false };
+  }
+
+  // Ranger Arrow buffs (Voltaire, Shiver, Azalea, Premeditate, Lace, Bull's Eye Bracers)
+  if (def.subtypes?.includes('Arrow')) {
+    const ab = atkPlayer.turnFlags.nextArrowBuff;
+    bonusPower += ab.power || 0;
+    if (ab.dominate) hasDominate = true;
+    if (ab.goAgain) hasGoAgain = true;
+    atkPlayer.turnFlags.nextArrowBuff = { power: 0, dominate: false, goAgain: false };
+  }
+
+  // Snapdragon Scalers Go Again on Cost <= 1 Attack Action
+  if (
+    atkPlayer.turnFlags.grantNextLowAttackGoAgain &&
+    def.type === 'Action' &&
+    def.subtypes?.includes('Attack') &&
+    (def.cost || 0) <= 1
+  ) {
+    hasGoAgain = true;
+    atkPlayer.turnFlags.grantNextLowAttackGoAgain = false;
   }
 
   // Crush weaken from opponent's Debilitate
@@ -1085,6 +1824,9 @@ function declareAttack(state, attackerIndex, attackCard) {
     drawOnHit,
     runechantsOnHit,
     crushDiscard,
+    putIntoSoulOnHit,
+    putIntoSoul: false,
+    bonusDefense: 0,
     comboActive,
     defendingCards: [],
     defenseReactions: [],
@@ -1104,12 +1846,34 @@ function declareAttack(state, attackerIndex, attackCard) {
     'attack'
   );
 
-  // Trigger Runechants if attacker has any!
+  // Trigger Rosetta Thorn / Rupture / Runechants arcane bursts on attack!
+  let attackArcane = 0;
+  let attackArcaneSource = 'Runechants';
   if (atkPlayer.runechants > 0) {
-    const arcaneDmg = atkPlayer.runechants;
+    attackArcane += atkPlayer.runechants;
     atkPlayer.runechants = 0;
-    addLog(state, `${atkPlayer.name}'s ${arcaneDmg} Runechant(s) pop for ${arcaneDmg} Arcane damage!`, 'arcane');
-    return triggerArcaneDamage(state, attackerIndex, 1 - attackerIndex, arcaneDmg, 'Runechants', {
+  }
+  if (
+    fx.rosettaThorn &&
+    atkPlayer.turnFlags.attackActionsPlayed > 0 &&
+    atkPlayer.turnFlags.nonAttackActionsPlayed > 0
+  ) {
+    attackArcane += 2;
+    attackArcaneSource = 'Rosetta Thorn';
+    addLog(state, `Rosetta Thorn triggers for 2 Arcane damage!`, 'arcane');
+  }
+  if (fx.ruptureArcane && state.combatChain.length >= 4) {
+    attackArcane += fx.ruptureArcane;
+    attackArcaneSource = `${def.name} (Rupture)`;
+    addLog(state, `Rupture triggered on ${def.name} (Chain Link ${state.combatChain.length})!`, 'arcane');
+  }
+  if (attackArcane > 0) {
+    const totalArc = attackArcane + (atkPlayer.turnFlags.ampArcane || 0);
+    atkPlayer.turnFlags.ampArcane = 0;
+    if (attackArcaneSource === 'Runechants') {
+      addLog(state, `${atkPlayer.name}'s ${totalArc} Runechant/Arcane burst pops for ${totalArc} Arcane damage!`, 'arcane');
+    }
+    return triggerArcaneDamage(state, attackerIndex, 1 - attackerIndex, totalArc, attackArcaneSource, {
       nextStep: 'DEFEND',
     });
   }
@@ -1205,27 +1969,30 @@ function handleSubmitDefend(state, defenderIndex, overrideStagedCards = null) {
   const defender = state.players[defenderIndex];
   const selections = overrideStagedCards || state.pendingDefend.cards;
 
+  let chargeEquipUid = null;
+  let crownTriggered = false;
   for (const sel of selections) {
     if (sel.from === 'hand') {
       const idx = defender.hand.findIndex((c) => c.uid === sel.uid);
       if (idx >= 0) {
         const [card] = defender.hand.splice(idx, 1);
         link.defendingCards.push({ card, from: 'hand' });
+        if (getCardDef(state, card)?.type === 'Action' && defender.turnFlags.solflareDefenseBonus > 0) {
+          link.bonusDefense = (link.bonusDefense || 0) + defender.turnFlags.solflareDefenseBonus;
+          addLog(state, `Solflare bonus: +${defender.turnFlags.solflareDefenseBonus} Defense on ${getCardDef(state, card).name}!`, 'trigger');
+          defender.turnFlags.solflareDefenseBonus = 0;
+        }
       }
     } else if (sel.from === 'equipment') {
       const eq = defender.equipment.find((e) => e.uid === sel.uid && !e.destroyed);
       if (eq) {
         link.defendingCards.push({ card: eq, from: 'equipment' });
-        // Crown of Providence cycle trigger
-        if (getCardDef(state, eq)?.effects?.crownCycleOnDefend && defender.hand.length > 0) {
-          // Cycle lowest-value / weakest card if helpful, or keep simple: auto-cycle worst redundant card when hand >= 2
-          const weakestIdx = findWeakestCycleCardIndex(state, defender);
-          if (weakestIdx >= 0) {
-            const [cycled] = defender.hand.splice(weakestIdx, 1);
-            defender.deck.push(cycled);
-            drawCards(state, defenderIndex, 1);
-            addLog(state, `${defender.name} cycled 1 card with Crown of Providence.`, 'trigger');
-          }
+        const eqDef = getCardDef(state, eq);
+        if (eqDef?.effects?.chargeOnDefend && !chargeEquipUid) {
+          chargeEquipUid = eq.uid;
+        }
+        if (eqDef?.effects?.crownCycleOnDefend && defender.hand.length > 0) {
+          crownTriggered = true;
         }
       }
     }
@@ -1239,6 +2006,33 @@ function handleSubmitDefend(state, defenderIndex, overrideStagedCards = null) {
     addLog(state, `${defender.name} defended with ${names} (${totals.defense} Defense).`, 'defend');
   } else {
     addLog(state, `${defender.name} declared no blocks.`, 'defend');
+  }
+
+  if (chargeEquipUid && defender.hand.length > 0) {
+    state.pendingCharge = {
+      playerIndex: defenderIndex,
+      maxCharges: 1,
+      costRequired: 0,
+      action: null,
+      returnStep: 'REACTION',
+      chargedCards: [],
+      sourceType: 'defend_equip',
+      equipUid: chargeEquipUid,
+    };
+    state.step = 'CHARGE_SOUL';
+    return state;
+  }
+
+  if (crownTriggered && defender.hand.length > 0) {
+    state.pendingSink = {
+      playerIndex: defenderIndex,
+      sourceName: 'Crown of Providence',
+      returnStep: 'REACTION',
+      nextPriority: state.turnPlayer,
+      resetPasses: true,
+    };
+    state.step = 'SINK_CARD';
+    return state;
   }
 
   state.step = 'REACTION';
@@ -1278,12 +2072,20 @@ function applyReactionCard(state, playerIndex, card) {
     if (fx.reactionPower) {
       addedPower += fx.reactionPower[pitchIdx] || 0;
     }
+    if (fx.reactionPowerIfCharged && player.turnFlags.chargedThisTurn > 0) {
+      addedPower += fx.reactionPowerIfCharged[pitchIdx] || 0;
+    }
     if (fx.repriseReactionPower && hadHandDef) {
       addedPower += fx.repriseReactionPower[pitchIdx] || 0;
     } else if (fx.baseReactionPower && !hadHandDef) {
       addedPower += fx.baseReactionPower[pitchIdx] || 0;
     }
     link.bonusPower += addedPower;
+
+    if (fx.reactionCreateCourageIfCharged && player.turnFlags.chargedThisTurn > 0) {
+      player.courageTokens += fx.reactionCreateCourageIfCharged;
+      addLog(state, `${def.name}: Created a Courage token!`, 'trigger');
+    }
 
     if (fx.reactionGrantGoAgain) link.hasGoAgain = true;
     if (fx.reactionGoAgainOnHit) link.goAgainOnHit = true;
@@ -1315,19 +2117,30 @@ function applyReactionCard(state, playerIndex, card) {
     );
   } else if (def.type === 'Defense Reaction') {
     link.defenseReactions.push(card);
-    addLog(
-      state,
-      `${player.name} played Defense Reaction ${def.name} (+${def.defense} Defense).`,
-      'reaction'
-    );
+    if (fx.reduceAttackIfCharged && player.turnFlags.chargedThisTurn > 0) {
+      link.bonusPower -= fx.reduceAttackIfCharged;
+      addLog(
+        state,
+        `${player.name} played Defense Reaction ${def.name} (+${def.defense} Defense, -${fx.reduceAttackIfCharged} Attack Power).`,
+        'reaction'
+      );
+    } else {
+      addLog(
+        state,
+        `${player.name} played Defense Reaction ${def.name} (+${def.defense} Defense).`,
+        'reaction'
+      );
+    }
     if (fx.cycleOnResolve && player.hand.length > 0) {
-      const weakIdx = findWeakestCycleCardIndex(state, player);
-      if (weakIdx >= 0) {
-        const [cycled] = player.hand.splice(weakIdx, 1);
-        player.deck.push(cycled);
-        drawCards(state, playerIndex, 1);
-        addLog(state, `${player.name} cycled 1 card with Sink Below.`, 'trigger');
-      }
+      state.pendingSink = {
+        playerIndex,
+        sourceName: def.name,
+        returnStep: 'REACTION',
+        nextPriority: 1 - playerIndex,
+        resetPasses: true,
+      };
+      state.step = 'SINK_CARD';
+      return state;
     }
     if (fx.opt && player.deck.length > 1) {
       const top = player.deck[0];
@@ -1409,7 +2222,40 @@ function resolveCombatLinkDamage(state) {
       addLog(state, `Dorinthea Ironsong triggers: Dawnblade may attack an additional time (+1 AP)!`, 'trigger');
     }
 
-    // Command and Conquer: destroy defender Arsenal
+    // Beckoning Mistblade on hit: next blue attack gets +1 power and Go Again
+    if (fx.beckoningMistblade) {
+      atkPlayer.turnFlags.nextBlueAttackBuff.power += 1;
+      atkPlayer.turnFlags.nextBlueAttackBuff.goAgain = true;
+      addLog(state, `Beckoning Mistblade hit: next Blue attack gains +1 Power and Go Again!`, 'trigger');
+    }
+
+    // Galaxxi Black on hit: 1 Arcane damage
+    if (fx.galaxxiBlack) {
+      applyArcaneDamageAmount(state, link.attackerIndex, 1 - link.attackerIndex, 1, 0);
+      if (state.step === 'GAME_OVER') return state;
+    }
+
+    // Contract / Art of Desire: banish top card of defender's deck on hit
+    if (fx.banishTopDeckOnHit && defPlayer.deck.length > 0) {
+      const banishedTop = defPlayer.deck.shift();
+      const bDef = getCardDef(state, banishedTop);
+      defPlayer.banished.push(banishedTop);
+      addLog(state, `${atkDef.name} banished ${bDef?.name || 'top card'} from ${defPlayer.name}'s deck!`, 'trigger');
+      if (fx.artOfDesirePitch && bDef?.pitch === fx.artOfDesirePitch) {
+        drawCards(state, link.attackerIndex, 1);
+        atkPlayer.life += 1;
+        addLog(state, `${atkDef.name} matched pitch — ${atkPlayer.name} drew a card and gained 1 Life!`, 'trigger');
+      }
+    }
+
+    // Hot Streak: defended by attack action -> Go Again
+    if (fx.hotStreak) {
+      const defendedByAtk = link.defendingCards.some((d) => {
+        const dd = getCardDef(state, d.card);
+        return dd?.type === 'Action' && dd?.subtypes?.includes('Attack');
+      });
+      if (defendedByAtk) link.hasGoAgain = true;
+    }
     if (fx.destroyArsenalOnHit && defPlayer.arsenal) {
       const arsDef = getCardDef(state, defPlayer.arsenal);
       defPlayer.graveyard.push(defPlayer.arsenal);
@@ -1423,10 +2269,42 @@ function resolveCombatLinkDamage(state) {
       addLog(state, `${atkPlayer.name} drew ${link.drawOnHit} card(s) on hit.`, 'trigger');
     }
 
-    // Gain resources on hit
+    // Gain resources on hit (Spoils of War / Solflare Banneret of Vigor)
+    const solflareRes = atkPlayer.turnFlags.solflareResourceOnHit || 0;
+    if (solflareRes > 0) {
+      atkPlayer.resources += solflareRes;
+      atkPlayer.turnFlags.solflareResourceOnHit = 0;
+      addLog(state, `Solflare triggered on hit: ${atkPlayer.name} gained +${solflareRes} resource!`, 'trigger');
+    }
     if (link.gainResourceOnHit > 0) {
       atkPlayer.resources += link.gainResourceOnHit;
       addLog(state, `${atkPlayer.name} gained +${link.gainResourceOnHit} resource on hit.`, 'trigger');
+    }
+
+    // Engulfing Light: put into hero's soul on hit
+    if (link.putIntoSoulOnHit) {
+      link.putIntoSoul = true;
+      addLog(state, `${atkDef.name} hit — it will go into ${atkPlayer.name}'s Soul!`, 'trigger');
+    }
+
+    // Lumina Ascension weapon hit trigger: reveal top card -> if Light, put into soul & gain 1 life
+    if (atkDef.type === 'Weapon' && atkPlayer.turnFlags.luminaAscensions > 0) {
+      for (let i = 0; i < atkPlayer.turnFlags.luminaAscensions; i++) {
+        if (atkPlayer.deck.length === 0) break;
+        const top = atkPlayer.deck[0];
+        const topDef = getCardDef(state, top);
+        if (topDef?.subtypes?.includes('Light') || topDef?.class === 'Light') {
+          atkPlayer.soul.push(atkPlayer.deck.shift());
+          atkPlayer.life += 1;
+          addLog(
+            state,
+            `Lumina Ascension revealed ${topDef.name} (Light) — put into Soul & gained 1 Life!`,
+            'trigger'
+          );
+        } else {
+          addLog(state, `Lumina Ascension revealed ${topDef?.name || 'card'} (not Light).`, 'info');
+        }
+      }
     }
 
     // Runechants on hit (Nebula Blade / Arknight Ascendancy / Spellblade Assault / Mauvrion)
@@ -1549,7 +2427,11 @@ export function closeCombatChain(state) {
     const atkDef = getCardDef(state, link.attackCard);
 
     if (atkDef.type !== 'Weapon') {
-      atkPlayer.graveyard.push(link.attackCard);
+      if (link.putIntoSoul) {
+        atkPlayer.soul.push(link.attackCard);
+      } else {
+        atkPlayer.graveyard.push(link.attackCard);
+      }
     }
     for (const ar of link.attackReactions) {
       atkPlayer.graveyard.push(ar);
@@ -1585,12 +2467,17 @@ export function closeCombatChain(state) {
 
   state.combatChain = [];
   state.chainOpen = false;
+  for (const p of state.players) {
+    p.turnFlags.vanguardBonusThisChain = 0;
+    p.turnFlags.draconicAttacksThisChain = 0;
+  }
   addLog(state, 'Combat chain closed.', 'info');
 }
 
 function handleEndTurn(state) {
   if (state.step !== 'ACTION') return state;
   if (state.chainOpen) closeCombatChain(state);
+  restoreIntimidatedCards(state);
 
   const player = state.players[state.turnPlayer];
 

@@ -22,6 +22,10 @@ class FabRequestHandler(http.server.SimpleHTTPRequestHandler):
         # Keep console output quiet and clean
         pass
 
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         if parsed.path == "/api/fabrary":
