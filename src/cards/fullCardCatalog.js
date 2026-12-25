@@ -239,6 +239,54 @@ function deriveEffectsFromCatalog(ptype, subtypes, keywords, text, name = '') {
       gainResources: 2,
       label: 'Destroy: +2 Resources for Sword Attacks',
     };
+  } else if (lowerName === 'savage sash') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      goAgain: true,
+      sixPlusCostReduction: 1,
+      label: 'Destroy: 6+ Power Attacks Cost 1 Less',
+    };
+  } else if (lowerName === 'barkbone strapping') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      goAgain: true,
+      rollResources: true,
+      label: 'Destroy: Roll d6 for Resources',
+    };
+  } else if (lowerName === 'scabskin leathers') {
+    effects.equipAction = {
+      cost: 0,
+      oncePerTurn: true,
+      rollActionPoints: true,
+      label: 'Once/Turn: Roll d6 for Action Points',
+    };
+  } else if (lowerName === 'knucklehead') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      goAgain: true,
+      rollIntellect: true,
+      label: 'Destroy: Roll d6 for Base Intellect',
+    };
+  } else if (lowerName === 'hide tanner') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      requiresRandomDiscardSixPlus: true,
+      goAgain: true,
+      createMight: 2,
+      label: 'Destroy (after random 6+ discard): +2 Might',
+    };
+  } else if (lowerName === 'beaten trackers') {
+    effects.equipAction = {
+      cost: 0,
+      destroySelf: true,
+      requiresRandomDiscardSixPlus: true,
+      gainActionPoint: 1,
+      label: 'Destroy (after random 6+ discard): +1 AP',
+    };
   }
 
   // ---- SIGNATURE WEAPONS ----
@@ -273,15 +321,65 @@ function deriveEffectsFromCatalog(ptype, subtypes, keywords, text, name = '') {
   if (/as an additional cost to play this,\s*discard a random card/i.test(text)) {
     effects.discardRandomCard = 1;
   }
+  if (/play this only if you've discarded a card with 6 or more \{p\} this turn/i.test(text)) {
+    effects.requiresDiscardedSixPlusThisTurn = true;
+  }
   if (lowerName === 'bloodrush bellow') {
     effects.discardRandomCard = 1;
     effects.bloodrushBellow = true;
-    effects.goAgain = true;
+    delete effects.goAgain; // Go again ONLY if discarded card has 6+ power!
   }
   if (lowerName === 'beast within') {
-    effects.draw = 1;
-    effects.goAgain = true;
+    delete effects.draw;
+    delete effects.goAgain;
+    effects.beastWithin = true;
   }
+  if (lowerName === 'bare fangs') {
+    effects.drawDiscardOnAttack = { bonusPower: 2 };
+  }
+  if (lowerName === 'wild ride') {
+    delete effects.goAgain; // Go again ONLY if discarded card has 6+ power!
+    effects.drawDiscardOnAttack = { grantGoAgain: true };
+  }
+  if (lowerName === 'pulping') {
+    delete effects.goAgain; // Go again ONLY if defended by < 2 non-equipment cards!
+    effects.drawDiscardOnAttack = { grantDominate: true };
+    effects.pulpingGoAgainCheck = true;
+  }
+  if (lowerName === 'savage feast') {
+    effects.savageFeastDraw = true;
+  }
+  if (lowerName === 'savage beatdown') {
+    effects.savageBeatdownBonus = { power: 3, dominate: true };
+  }
+  if (lowerName === 'riled up') {
+    effects.bonusPowerIfDiscardedSixPlus = 1;
+  }
+  if (lowerName === 'reincarnate') {
+    effects.reincarnateOnRandomDiscard = true;
+  }
+  if (lowerName === 'wreck havoc') {
+    effects.noDefenseReactions = true;
+    effects.destroyArsenalDReactOnHit = true;
+  }
+  if (lowerName === 'send packing') {
+    effects.sendPacking = true;
+  }
+  if (lowerName === 'swing big') {
+    effects.swingBigQuickenOnMiss = true;
+  }
+  if (lowerName === 'strength rules all') {
+    effects.strengthRulesAll = true;
+  }
+  if (lowerName === 'humble') {
+    effects.humbleOnHit = true;
+  }
+  if (lowerName === 'cast bones') {
+    effects.castBones = true;
+  }
+  if (lowerName === 'agile windup') effects.windupToken = 'agility';
+  if (lowerName === 'mighty windup') effects.windupToken = 'might';
+  if (lowerName === 'vigorous windup') effects.windupToken = 'vigor';
 
   // ---- DRACONIC & ASSASSIN TRIGGERS ----
   if (lowerName === 'blaze headlong') {

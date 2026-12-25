@@ -187,6 +187,12 @@ function chooseBestOffensiveAction(state, aiIndex) {
           score = -15;
         }
       }
+    } else if (act.type === 'DISCARD_WINDUP') {
+      const card = ai.hand.find((c) => c.uid === act.cardUid);
+      const def = getCardDef(state, card);
+      // Prefer discarding a Windup for a free token + Kayo Might trigger when we don't want to spend 3 res attacking with it
+      score = ai.hand.length >= 2 && !ai.turnFlags.discardedSixPlusThisTurn ? 13 : 4;
+      if (def?.pitch === 3 && ai.hand.length <= 2) score -= 5;
     } else if (act.type === 'ACTIVATE_EQUIPMENT') {
       const eq = ai.equipment.find((e) => e.uid === act.cardUid);
       const eqDef = getCardDef(state, eq);
@@ -236,6 +242,19 @@ function chooseBestOffensiveAction(state, aiIndex) {
         } else if (ea.nextArrowPowerBonus) {
           const hasArrow = allPlayables.some((x) => x.def.subtypes?.includes('Arrow'));
           score = hasArrow ? 14 : -15;
+        } else if (ea.sixPlusCostReduction) {
+          const sixAttacks = allPlayables.filter(
+            (x) => x.def.type === 'Action' && x.def.subtypes?.includes('Attack') && (x.def.power || 0) >= 5
+          );
+          score = sixAttacks.length >= 2 ? 15 : -15;
+        } else if (ea.createMight) {
+          score = 16;
+        } else if (ea.rollResources) {
+          score = ai.hand.some((c) => (getCardDef(state, c)?.cost || 0) >= 2) ? 12 : -15;
+        } else if (ea.rollActionPoints) {
+          score = ai.hand.length >= 2 && ai.actionPoints <= 1 ? 10 : -12;
+        } else if (ea.rollIntellect) {
+          score = -15;
         }
       } else {
         // Repeatable equipment actions (Braveforge Bracers, Tectonic Plating, Grasp of Arknight)

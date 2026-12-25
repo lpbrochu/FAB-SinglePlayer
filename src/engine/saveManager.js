@@ -141,12 +141,18 @@ function normalizeRestoredPlayer(player, idx) {
       azaleaUsedThisTurn: false,
       agilityGoAgainPending: false,
       mightBonusPending: 0,
+      discardedRandomSixPlusThisTurn: false,
+      kayoMightCreatedThisTurn: false,
+      sixPlusCostReduction: 0,
+      humbleNoAbilitiesThisTurn: false,
+      tempIntellect: null,
       ...(player?.turnFlags || {}),
     },
     nextTurnEffects: {
       noGoAgain: false,
       weakenNextAttack: 0,
       noPowerBonuses: false,
+      humbleNoAbilities: false,
       ...(player?.nextTurnEffects || {}),
     },
   };

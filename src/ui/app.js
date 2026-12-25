@@ -886,6 +886,17 @@ function renderActionPromptBar(humanLegal) {
     if (gameState.chainOpen) {
       actionsDiv.append(makeButton('Close Chain', 'btn btn-secondary', () => dispatchHumanAction({ type: 'CLOSE_CHAIN' })));
     }
+    for (const wAct of humanLegal.filter((a) => a.type === 'DISCARD_WINDUP')) {
+      const wCard = me.hand.find((c) => c.uid === wAct.cardUid);
+      const wDef = wCard ? getCardDef(gameState, wCard) : null;
+      if (wDef) {
+        const tok = wDef.effects.windupToken;
+        const tokName = tok.charAt(0).toUpperCase() + tok.slice(1);
+        actionsDiv.append(
+          makeButton(`Discard ${wDef.name} → ${tokName}`, 'btn btn-emerald btn-sm', () => dispatchHumanAction(wAct))
+        );
+      }
+    }
     actionsDiv.append(makeButton('End Turn', 'btn btn-primary', () => dispatchHumanAction({ type: 'END_TURN' })));
   } else if (gameState.step === 'SINK_CARD') {
     const ps = gameState.pendingSink;

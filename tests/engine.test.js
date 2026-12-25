@@ -836,3 +836,105 @@ test('Kayo Clash of Agility, +1 power outside combat chain, Battlefront Bastion,
   boneState = applyAction(boneState, 0, { type: 'SUBMIT_DEFEND' });
   assert.equal(boneState.players[0].mightTokens, 1);
 });
+
+test('Kayo Armory and Brute deck cards: Windup discard, Kayo Might trigger, Pulping, Reincarnate, Savage Beatdown, Riled Up, Cast Bones, and Swing Big', () => {
+  const akoCards = ARMORY_DECKS.armory_kayo.customCards;
+  const kbCards = TUNED_CC_DECKS.kayo_brute.customCards;
+
+  const agileWindupId = Object.keys(akoCards).find((k) => k.includes('agile_windup_blue'));
+  const savageBeatdownId = Object.keys(akoCards).find((k) => k.includes('savage_beatdown'));
+  const riledUpId = Object.keys(akoCards).find((k) => k.includes('riled_up'));
+  const runRoughshodId = Object.keys(akoCards).find((k) => k.includes('run_roughshod'));
+  const pulpingId = Object.keys(akoCards).find((k) => k.includes('pulping'));
+  const reincarnateId = Object.keys(akoCards).find((k) => k.includes('reincarnate'));
+  const bareFangsId = Object.keys(akoCards).find((k) => k.includes('bare_fangs_red'));
+  const castBonesId = Object.keys(kbCards).find((k) => k.includes('cast_bones'));
+  const swingBigId = Object.keys(kbCards).find((k) => k.includes('swing_big'));
+
+  // 1. Agile Windup instant discard creates Agility + triggers Kayo first 6+ discard Might token
+  let st = createInitialGameState(ARMORY_DECKS.armory_kayo, PREBUILT_DECKS.ira_ninja, {
+    firstPlayer: 0,
+    rng: makeDeterministicRng(100),
+  });
+  st.players[0].hand = [
+    { uid: 'w1', defId: agileWindupId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'sb1', defId: savageBeatdownId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'rr1', defId: runRoughshodId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'ru1', defId: riledUpId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  st.players[0].resources = 5;
+
+  // Before discarding 6+, Savage Beatdown and Run Roughshod are NOT legal!
+  assert.equal(getLegalActions(st, 0).some((a) => a.cardUid === 'sb1'), false);
+  assert.equal(getLegalActions(st, 0).some((a) => a.cardUid === 'rr1'), false);
+
+  // Discard Agile Windup (Instant, 0 AP) -> Agility token + Kayo Might token + unlocks Savage Beatdown/Run Roughshod!
+  st = applyAction(st, 0, { type: 'DISCARD_WINDUP', cardUid: 'w1' });
+  assert.equal(st.players[0].agilityTokens, 1);
+  assert.equal(st.players[0].mightTokens, 1);
+  assert.equal(st.players[0].actionPoints, 1);
+  assert.equal(getLegalActions(st, 0).some((a) => a.cardUid === 'sb1'), true);
+  assert.equal(getLegalActions(st, 0).some((a) => a.cardUid === 'rr1'), true);
+
+  // 2. Pulping gets Go Again when defended by < 2 non-equipment cards, NOT unconditionally
+  st.players[0].hand = [
+    { uid: 'p1', defId: pulpingId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 're1', defId: reincarnateId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  st = applyAction(st, 0, { type: 'PLAY_ACTION_CARD', cardUid: 'p1', from: 'hand' });
+  assert.equal(st.combatChain[0].hasGoAgain, false); // Not granted until <2 hand defenders confirmed
+  st = applyAction(st, 1, { type: 'SUBMIT_DEFEND' }); // 0 defenders -> < 2 -> Go Again granted!
+  assert.equal(st.combatChain[0].hasGoAgain, true);
+
+  // 3. Reincarnate goes to bottom of deck when discarded at random via Bare Fangs
+  let rState = createInitialGameState(ARMORY_DECKS.armory_kayo, PREBUILT_DECKS.ira_ninja, {
+    firstPlayer: 0,
+    rng: makeDeterministicRng(101),
+  });
+  rState.players[0].resources = 5;
+  rState.players[0].deck = [
+    { uid: 'top_re', defId: reincarnateId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    ...rState.players[0].deck,
+  ];
+  rState.players[0].hand = [
+    { uid: 'bf1', defId: bareFangsId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  rState = applyAction(rState, 0, { type: 'PLAY_ACTION_CARD', cardUid: 'bf1', from: 'hand' });
+  assert.equal(rState.players[0].deck[rState.players[0].deck.length - 1].uid, 'top_re');
+  assert.equal(rState.combatChain[0].bonusPower, 2); // 5+1 Kayo = 6+ discarded -> +2 Power!
+
+  // 4. Cast Bones creates Might token per 6+ revealed in top 6; Swing Big gives defender Quicken on miss
+  let kbState = createInitialGameState(TUNED_CC_DECKS.kayo_brute, PREBUILT_DECKS.ira_ninja, {
+    firstPlayer: 0,
+    rng: makeDeterministicRng(102),
+  });
+  kbState.players[0].resources = 5;
+  kbState.players[0].deck = [
+    { uid: 'd1', defId: 'enlightened_strike_red', owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'd2', defId: 'command_and_conquer_red', owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'd3', defId: 'enlightened_strike_red', owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    ...kbState.players[0].deck,
+  ];
+  kbState.players[0].hand = [
+    { uid: 'cb1', defId: castBonesId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'sw1', defId: swingBigId, owner: 0, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  kbState = applyAction(kbState, 0, { type: 'PLAY_ACTION_CARD', cardUid: 'cb1', from: 'hand' });
+  assert.ok(kbState.players[0].mightTokens >= 3);
+
+  kbState.players[0].actionPoints = 1;
+  kbState.players[1].hand = [
+    { uid: 'b1', defId: 'command_and_conquer_red', owner: 1, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'b2', defId: 'command_and_conquer_red', owner: 1, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+    { uid: 'b3', defId: 'command_and_conquer_red', owner: 1, defenseCounters: 0, powerCounters: 0, energyCounters: 0, usedThisTurn: 0, extraSwings: 0, destroyed: false },
+  ];
+  kbState = applyAction(kbState, 0, { type: 'PLAY_ACTION_CARD', cardUid: 'sw1', from: 'hand' });
+  kbState = toggleDefendCard(kbState, 1, 'b1', 'hand');
+  kbState = toggleDefendCard(kbState, 1, 'b2', 'hand');
+  kbState = toggleDefendCard(kbState, 1, 'b3', 'hand');
+  kbState = applyAction(kbState, 1, { type: 'SUBMIT_DEFEND' });
+  kbState = applyAction(kbState, 0, { type: 'PASS_REACTION' });
+  kbState = applyAction(kbState, 1, { type: 'PASS_REACTION' });
+  kbState = applyAction(kbState, 0, { type: 'CLOSE_CHAIN' });
+  assert.equal(kbState.players[1].quickenTokens, 1);
+});

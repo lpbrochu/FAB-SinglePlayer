@@ -78,6 +78,7 @@ function createPlayerState(deckObj, playerIndex, rng) {
       noGoAgain: false,
       weakenNextAttack: 0,
       noPowerBonuses: false,
+      humbleNoAbilities: false,
     },
   };
 }
@@ -120,6 +121,11 @@ function createFreshTurnFlags() {
     azaleaUsedThisTurn: false,
     agilityGoAgainPending: false,
     mightBonusPending: 0,
+    discardedRandomSixPlusThisTurn: false,
+    kayoMightCreatedThisTurn: false,
+    sixPlusCostReduction: 0,
+    humbleNoAbilitiesThisTurn: false,
+    tempIntellect: null,
   };
 }
 
@@ -244,7 +250,8 @@ function restoreIntimidatedCards(state) {
 
 function drawUpToIntellect(state, playerIndex) {
   const player = state.players[playerIndex];
-  const needed = Math.max(0, player.intellect - player.hand.length);
+  const baseInt = player.turnFlags?.tempIntellect ?? player.intellect;
+  const needed = Math.max(0, baseInt - player.hand.length);
   return drawCards(state, playerIndex, needed);
 }
 
@@ -262,6 +269,10 @@ function beginTurnStartPhase(state, playerIndex, { isTurnOne = false } = {}) {
   if (p.nextTurnEffects.weakenNextAttack > 0) {
     p.turnFlags.weakenNextAttack = p.nextTurnEffects.weakenNextAttack;
     p.nextTurnEffects.weakenNextAttack = 0;
+  }
+  if (p.nextTurnEffects.humbleNoAbilities) {
+    p.turnFlags.humbleNoAbilitiesThisTurn = true;
+    p.nextTurnEffects.humbleNoAbilities = false;
   }
 
   // Trigger start-of-turn Aura tokens (Agility, Might, Vigor) created from Clash / effects
@@ -307,10 +318,84 @@ export function getCardPowerOutsideChain(state, playerIndex, cardInst) {
   let power = def.power;
   const owner = state.players[playerIndex];
   const heroDef = owner ? getCardDef(state, owner.hero) : null;
-  if (heroDef?.effects?.kayoPowerBonus && def.type === 'Action' && def.subtypes?.includes('Attack')) {
+  if (
+    heroDef?.effects?.kayoPowerBonus &&
+    !owner.turnFlags?.humbleNoAbilitiesThisTurn &&
+    def.type === 'Action' &&
+    def.subtypes?.includes('Attack')
+  ) {
     power += heroDef.effects.kayoPowerBonus;
   }
   return power;
+}
+
+function handleDiscardedCard(state, playerIndex, card, { isRandom = false } = {}) {
+  const player = state.players[playerIndex];
+  const def = getCardDef(state, card);
+  const effPower = getCardPowerOutsideChain(state, playerIndex, card);
+  const isSix = effPower >= 6;
+
+  if (isRandom && def?.effects?.reincarnateOnRandomDiscard) {
+    player.deck.push(card);
+    addLog(state, `${def.name} was discarded at random — put on the bottom of ${player.name}'s deck!`, 'trigger');
+  } else {
+    player.graveyard.push(card);
+    if (def?.effects?.beastWithin) {
+      triggerBeastWithin(state, playerIndex);
+    }
+  }
+
+  addLog(
+    state,
+    `${player.name} discarded ${def?.name || 'a card'}${isRandom ? ' at random' : ''}${isSix ? ' (6+ Power!)' : ''}.`,
+    'trigger'
+  );
+
+  if (isSix) {
+    player.turnFlags.discardedSixPlusThisTurn = true;
+    if (isRandom) player.turnFlags.discardedRandomSixPlusThisTurn = true;
+
+    const heroDef = getCardDef(state, player.hero);
+    if (!player.turnFlags.humbleNoAbilitiesThisTurn) {
+      if (heroDef?.effects?.rhinarHero) {
+        intimidateOpponent(state, playerIndex);
+      }
+      if (
+        heroDef?.effects?.kayoPowerBonus &&
+        state.turnPlayer === playerIndex &&
+        !player.turnFlags.kayoMightCreatedThisTurn
+      ) {
+        player.turnFlags.kayoMightCreatedThisTurn = true;
+        player.mightTokens = (player.mightTokens || 0) + 1;
+        addLog(state, `Kayo, Armed and Dangerous: first 6+ discard this turn — created a Might token!`, 'trigger');
+      }
+    }
+  }
+
+  return isSix;
+}
+
+function triggerBeastWithin(state, playerIndex) {
+  const player = state.players[playerIndex];
+  const maxFlips = Math.min(player.deck.length, 20);
+  for (let i = 0; i < maxFlips; i++) {
+    if (player.life <= 1 || player.deck.length === 0) break;
+    const top = player.deck.shift();
+    const topDef = getCardDef(state, top);
+    const pwr = getCardPowerOutsideChain(state, playerIndex, top);
+    player.life -= 1;
+    if (pwr >= 6) {
+      player.hand.push(top);
+      addLog(
+        state,
+        `Beast Within: banished ${i + 1} card(s) (-${i + 1} Life), hit ${topDef.name} (${pwr} Power) and put it into hand!`,
+        'trigger'
+      );
+      return;
+    }
+    player.banished.push(top);
+  }
+  addLog(state, `Beast Within resolved (stopped safely).`, 'info');
 }
 
 function awardClashToken(state, winnerIndex, rewardType, sourceName) {
@@ -435,6 +520,14 @@ export function getCardCost(state, playerIndex, cardInst, fromZone = 'hand') {
   }
   if (def.pitch === 2 && player.turnFlags.yellowCostReduction > 0) {
     cost = Math.max(0, cost - player.turnFlags.yellowCostReduction);
+  }
+  if (
+    def.type === 'Action' &&
+    def.subtypes?.includes('Attack') &&
+    player.turnFlags.sixPlusCostReduction > 0 &&
+    getCardPowerOutsideChain(state, playerIndex, cardInst) >= 6
+  ) {
+    cost = Math.max(0, cost - player.turnFlags.sixPlusCostReduction);
   }
   return cost;
 }
@@ -711,11 +804,14 @@ export function getLegalActions(state, playerIndex) {
     ];
     for (const { card, from } of instantSources) {
       const def = getCardDef(state, card);
-      if (def?.type !== 'Instant') continue;
-      const cost = getCardCost(state, playerIndex, card, from);
-      const exclude = from === 'hand' ? [card.uid] : [];
-      if (getMaxPitchResources(player, state, exclude) >= cost) {
-        actions.push({ type: 'PLAY_ACTION_CARD', cardUid: card.uid, from });
+      if (def?.type === 'Instant') {
+        const cost = getCardCost(state, playerIndex, card, from);
+        const exclude = from === 'hand' ? [card.uid] : [];
+        if (getMaxPitchResources(player, state, exclude) >= cost) {
+          actions.push({ type: 'PLAY_ACTION_CARD', cardUid: card.uid, from });
+        }
+      } else if (from === 'hand' && def?.effects?.windupToken) {
+        actions.push({ type: 'DISCARD_WINDUP', cardUid: card.uid });
       }
     }
 
@@ -729,6 +825,9 @@ export function getLegalActions(state, playerIndex) {
         const def = getCardDef(state, card);
         if (def?.type !== 'Action') continue;
         if (def.effects?.requiresBoostsThisTurn && player.turnFlags.boostsThisTurn < def.effects.requiresBoostsThisTurn) {
+          continue;
+        }
+        if (def.effects?.requiresDiscardedSixPlusThisTurn && !player.turnFlags.discardedSixPlusThisTurn) {
           continue;
         }
         const cost = getCardCost(state, playerIndex, card, from);
@@ -790,6 +889,7 @@ export function getLegalActions(state, playerIndex) {
         if (ea.banishSoul && player.soul.length < ea.banishSoul) continue;
         if (ea.requiresWeaponHit && !player.turnFlags.weaponHitThisTurn) continue;
         if (ea.requiresBoostThisTurn && player.turnFlags.boostsThisTurn < 1) continue;
+        if (ea.requiresRandomDiscardSixPlus && !player.turnFlags.discardedRandomSixPlusThisTurn) continue;
         if (
           ea.requiresAttackAndNonAttack &&
           !(player.turnFlags.attackActionsPlayed > 0 && player.turnFlags.nonAttackActionsPlayed > 0)
@@ -936,6 +1036,8 @@ export function applyAction(state, playerIndex, action) {
       next.pendingBowLoad = null;
       next.step = 'ACTION';
       return next;
+    case 'DISCARD_WINDUP':
+      return handleDiscardWindup(next, playerIndex, action.cardUid);
     case 'CHARGE_CARD':
       return handleChargeCard(next, playerIndex, action.cardUid);
     case 'DONE_CHARGE':
@@ -1037,6 +1139,29 @@ function applyBowLoadArrow(state, playerIndex, weapon, arrowCard) {
   }
   state.pendingBowLoad = null;
   state.step = 'ACTION';
+  return state;
+}
+
+function handleDiscardWindup(state, playerIndex, cardUid) {
+  const player = state.players[playerIndex];
+  const idx = player.hand.findIndex((c) => c.uid === cardUid);
+  if (idx < 0) return state;
+  const [card] = player.hand.splice(idx, 1);
+  const def = getCardDef(state, card);
+  const token = def?.effects?.windupToken;
+  if (!token) return state;
+
+  handleDiscardedCard(state, playerIndex, card, { isRandom: false });
+  if (token === 'agility') {
+    player.agilityTokens = (player.agilityTokens || 0) + 1;
+    addLog(state, `${def.name}: created an Agility token!`, 'trigger');
+  } else if (token === 'might') {
+    player.mightTokens = (player.mightTokens || 0) + 1;
+    addLog(state, `${def.name}: created a Might token!`, 'trigger');
+  } else if (token === 'vigor') {
+    player.vigorTokens = (player.vigorTokens || 0) + 1;
+    addLog(state, `${def.name}: created a Vigor token!`, 'trigger');
+  }
   return state;
 }
 
@@ -1317,26 +1442,12 @@ function executePaidAction(state, playerIndex, action, cost) {
       player.turnFlags.redCardsPlayedThisTurn += 1;
     }
 
-    // Additional cost: discard a random card (Brute: Bloodrush Bellow, Swing Big, Alpha Rampage, Savage Feast, etc.)
+    // Additional cost: discard a random card (Brute: Bloodrush Bellow, Savage Beatdown, Savage Feast, Wrecker Romp, etc.)
     let discardedSixPlusNow = false;
     if (def.effects?.discardRandomCard && player.hand.length > 0) {
       const rIdx = Math.floor(Math.random() * player.hand.length);
       const [disc] = player.hand.splice(rIdx, 1);
-      const discDef = getCardDef(state, disc);
-      player.graveyard.push(disc);
-      const isSix = (discDef?.power || 0) >= 6;
-      addLog(
-        state,
-        `${player.name} discarded ${discDef?.name || 'a card'} at random${isSix ? ' (6+ Power!)' : ''}.`,
-        'trigger'
-      );
-      if (isSix) {
-        discardedSixPlusNow = true;
-        player.turnFlags.discardedSixPlusThisTurn = true;
-        if (getCardDef(state, player.hero)?.effects?.rhinarHero) {
-          intimidateOpponent(state, playerIndex);
-        }
-      }
+      discardedSixPlusNow = handleDiscardedCard(state, playerIndex, disc, { isRandom: true });
     }
 
     // Viserai trigger when playing Runeblade card after a non-attack action
@@ -1368,6 +1479,7 @@ function executePaidAction(state, playerIndex, action, cost) {
       chargedLightCount: action._chargedLightCount || 0,
       fromZone: action.from,
       hadRedBefore,
+      discardedSixPlusNow,
     });
   }
 
@@ -1523,6 +1635,30 @@ function executePaidAction(state, playerIndex, action, cost) {
     if (ea.nextArrowPowerBonus) {
       player.turnFlags.nextArrowBuff.power += ea.nextArrowPowerBonus;
     }
+    if (ea.sixPlusCostReduction) {
+      player.turnFlags.sixPlusCostReduction += ea.sixPlusCostReduction;
+    }
+    if (ea.createMight) {
+      player.mightTokens = (player.mightTokens || 0) + ea.createMight;
+      addLog(state, `${eqDef.name}: created ${ea.createMight} Might token(s)!`, 'trigger');
+    }
+    if (ea.rollResources) {
+      const roll = Math.floor(Math.random() * 6) + 1;
+      const gained = Math.floor(roll / 2);
+      player.resources += gained;
+      addLog(state, `${eqDef.name}: rolled a ${roll} — gained +${gained} Resource(s)!`, 'trigger');
+    }
+    if (ea.rollActionPoints) {
+      const roll = Math.floor(Math.random() * 6) + 1;
+      const gained = Math.floor(roll / 2);
+      if (!player.turnFlags.noGoAgainThisTurn) player.actionPoints += gained;
+      addLog(state, `${eqDef.name}: rolled a ${roll} — gained +${gained} Action Point(s)!`, 'trigger');
+    }
+    if (ea.rollIntellect) {
+      const roll = Math.floor(Math.random() * 6) + 1;
+      player.turnFlags.tempIntellect = roll;
+      addLog(state, `${eqDef.name}: rolled a ${roll} — base Intellect is ${roll} until end of turn!`, 'trigger');
+    }
     addLog(state, `${player.name} activated ${eqDef.name}.`, 'action');
     return state;
   }
@@ -1561,10 +1697,26 @@ function resolveNonAttackAction(state, playerIndex, card, def, extraMeta = {}) {
     player.turnFlags.bruteAttackBonusThisTurn += 2;
     if (extraMeta.discardedSixPlusNow) {
       drawCards(state, playerIndex, 2);
-      addLog(state, `Bloodrush Bellow discarded 6+ power: Brute attacks get +2 Power this turn & drew 2 cards!`, 'trigger');
+      if (!player.turnFlags.noGoAgainThisTurn) player.actionPoints += 1;
+      addLog(state, `Bloodrush Bellow discarded 6+ power: Brute attacks get +2 Power, drew 2 cards, and gained Go Again!`, 'trigger');
     } else {
-      addLog(state, `Bloodrush Bellow: Brute attacks get +2 Power this turn!`, 'trigger');
+      addLog(state, `Bloodrush Bellow: Brute attacks get +2 Power this turn (missed 6+ discard).`, 'info');
     }
+  }
+  if (fx.castBones) {
+    const revealCount = Math.min(6, player.deck.length);
+    const revealed = player.deck.splice(0, revealCount);
+    let mightCount = 0;
+    for (const c of revealed) {
+      if (getCardPowerOutsideChain(state, playerIndex, c) >= 6) mightCount++;
+    }
+    player.mightTokens = (player.mightTokens || 0) + mightCount;
+    player.deck.unshift(...shuffleArray(revealed));
+    addLog(
+      state,
+      `Cast Bones revealed ${revealCount} card(s): ${mightCount} had 6+ power — created ${mightCount} Might token(s)!`,
+      'trigger'
+    );
   }
   if (fx.intimidate) {
     intimidateOpponent(state, playerIndex);
@@ -1764,6 +1916,44 @@ function declareAttack(state, attackerIndex, attackCard, chargeMeta = {}) {
     }
   }
 
+  if (fx.bonusPowerIfDiscardedSixPlus && atkPlayer.turnFlags.discardedSixPlusThisTurn) {
+    bonusPower += fx.bonusPowerIfDiscardedSixPlus;
+    addLog(state, `${def.name}: +${fx.bonusPowerIfDiscardedSixPlus} Power (discarded 6+ this turn)!`, 'trigger');
+  }
+  if (fx.savageFeastDraw && chargeMeta.discardedSixPlusNow) {
+    drawCards(state, attackerIndex, 1);
+    addLog(state, `Savage Feast: discarded 6+ power — drew a card!`, 'trigger');
+  }
+  if (fx.savageBeatdownBonus && chargeMeta.discardedSixPlusNow) {
+    bonusPower += fx.savageBeatdownBonus.power || 0;
+    if (fx.savageBeatdownBonus.dominate) hasDominate = true;
+    addLog(state, `Savage Beatdown: discarded 6+ power — +${fx.savageBeatdownBonus.power} Power and Dominate!`, 'trigger');
+  }
+
+  if (fx.drawDiscardOnAttack) {
+    drawCards(state, attackerIndex, 1);
+    let sixDisc = false;
+    if (atkPlayer.hand.length > 0) {
+      const rIdx = Math.floor(Math.random() * atkPlayer.hand.length);
+      const [disc] = atkPlayer.hand.splice(rIdx, 1);
+      sixDisc = handleDiscardedCard(state, attackerIndex, disc, { isRandom: true });
+    }
+    if (sixDisc) {
+      const dd = fx.drawDiscardOnAttack;
+      if (dd.bonusPower) bonusPower += dd.bonusPower;
+      if (dd.grantGoAgain) hasGoAgain = true;
+      if (dd.grantDominate) hasDominate = true;
+    }
+  }
+
+  let sendPackingCard = null;
+  if (fx.sendPacking && defPlayer.arsenal) {
+    sendPackingCard = defPlayer.arsenal;
+    defPlayer.arsenal = null;
+    defPlayer.banished.push(sendPackingCard);
+    addLog(state, `Send Packing banished ${defPlayer.name}'s Arsenal (${getCardDef(state, sendPackingCard).name})!`, 'trigger');
+  }
+
   // Brute Bloodrush Bellow turn-wide bonus & Intimidate on attack
   if (def.class === 'Brute' && atkPlayer.turnFlags.bruteAttackBonusThisTurn > 0) {
     bonusPower += atkPlayer.turnFlags.bruteAttackBonusThisTurn;
@@ -1776,15 +1966,8 @@ function declareAttack(state, attackerIndex, attackCard, chargeMeta = {}) {
     if (atkPlayer.hand.length > 0) {
       const rIdx = Math.floor(Math.random() * atkPlayer.hand.length);
       const [disc] = atkPlayer.hand.splice(rIdx, 1);
-      const discDef = getCardDef(state, disc);
-      atkPlayer.graveyard.push(disc);
-      if ((discDef?.power || 0) >= 6) {
-        bonusPower += 2;
-        atkPlayer.turnFlags.discardedSixPlusThisTurn = true;
-        addLog(state, `Ravenous Meataxe drew & discarded ${discDef.name} (6+ Power): +2 Power!`, 'trigger');
-      } else {
-        addLog(state, `Ravenous Meataxe drew & discarded ${discDef?.name || 'a card'}.`, 'info');
-      }
+      const sixDisc = handleDiscardedCard(state, attackerIndex, disc, { isRandom: true });
+      if (sixDisc) bonusPower += 2;
     }
   }
 
@@ -1932,6 +2115,7 @@ function declareAttack(state, attackerIndex, attackCard, chargeMeta = {}) {
     putIntoSoul: false,
     bonusDefense: 0,
     comboActive,
+    sendPackingCardUid: sendPackingCard?.uid || null,
     defendingCards: [],
     defenseReactions: [],
     attackReactions: [],
@@ -2133,7 +2317,20 @@ function handleSubmitDefend(state, defenderIndex, overrideStagedCards = null) {
         addLog(state, `Battlefront Bastion: defending alone — prevents 1 damage (+1 Defense)!`, 'trigger');
       }
     }
+
+    if (atkDef?.effects?.pulpingGoAgainCheck) {
+      const nonEquipDefenders = link.defendingCards.filter((d) => d.from === 'hand').length;
+      if (nonEquipDefenders < 2) {
+        link.hasGoAgain = true;
+        addLog(state, `Pulping: defended by fewer than 2 non-equipment cards — gains Go Again!`, 'trigger');
+      }
+    }
   } else {
+    const atkDef = getCardDef(state, link.attackCard);
+    if (atkDef?.effects?.pulpingGoAgainCheck) {
+      link.hasGoAgain = true;
+      addLog(state, `Pulping: defended by fewer than 2 non-equipment cards — gains Go Again!`, 'trigger');
+    }
     addLog(state, `${defender.name} declared no blocks.`, 'defend');
   }
 
@@ -2397,6 +2594,33 @@ function resolveCombatLinkDamage(state) {
       addLog(state, `Command and Conquer destroyed ${defPlayer.name}'s Arsenal (${arsDef.name})!`, 'trigger');
     }
 
+    if (fx.destroyArsenalDReactOnHit && defPlayer.arsenal) {
+      const arsDef = getCardDef(state, defPlayer.arsenal);
+      if (arsDef?.type === 'Defense Reaction') {
+        defPlayer.graveyard.push(defPlayer.arsenal);
+        defPlayer.arsenal = null;
+        addLog(state, `Wreck Havoc destroyed Defense Reaction ${arsDef.name} in ${defPlayer.name}'s Arsenal!`, 'trigger');
+      }
+    }
+
+    if (fx.strengthRulesAll && defPlayer.arsenal) {
+      const arsDef = getCardDef(state, defPlayer.arsenal);
+      if (
+        arsDef?.type === 'Action' &&
+        arsDef?.subtypes?.includes('Attack') &&
+        getCardPowerOutsideChain(state, defPlayer.index, defPlayer.arsenal) < totals.netDamage
+      ) {
+        defPlayer.banished.push(defPlayer.arsenal);
+        defPlayer.arsenal = null;
+        addLog(state, `Strength Rules All banished ${arsDef.name} from ${defPlayer.name}'s Arsenal!`, 'trigger');
+      }
+    }
+
+    if (fx.humbleOnHit) {
+      defPlayer.nextTurnEffects.humbleNoAbilities = true;
+      addLog(state, `Humble! ${defPlayer.name} loses all hero abilities until the end of their next turn!`, 'trigger');
+    }
+
     // Draw on hit (Snatch / Combo / Steelblade Supremacy)
     if (link.drawOnHit > 0) {
       drawCards(state, link.attackerIndex, link.drawOnHit);
@@ -2515,6 +2739,14 @@ function resolveCombatLinkDamage(state) {
     if (link.goAgainOnHit) link.hasGoAgain = true;
   } else {
     atkPlayer.turnFlags.consecutiveHits = 0;
+    if (link.sendPackingCardUid) {
+      const bIdx = defPlayer.banished.findIndex((c) => c.uid === link.sendPackingCardUid);
+      if (bIdx >= 0) {
+        const [ret] = defPlayer.banished.splice(bIdx, 1);
+        defPlayer.hand.push(ret);
+        addLog(state, `Send Packing missed — returned ${getCardDef(state, ret).name} to ${defPlayer.name}'s hand.`, 'info');
+      }
+    }
     addLog(state, `${atkDef.name} was completely blocked (0 damage).`, 'defend');
   }
 
@@ -2566,6 +2798,10 @@ export function closeCombatChain(state) {
       } else {
         atkPlayer.graveyard.push(link.attackCard);
       }
+    }
+    if (atkDef?.effects?.swingBigQuickenOnMiss && !link.hit) {
+      defPlayer.quickenTokens = (defPlayer.quickenTokens || 0) + 1;
+      addLog(state, `Swing Big didn't hit — ${defPlayer.name} created a Quicken token!`, 'trigger');
     }
     for (const ar of link.attackReactions) {
       atkPlayer.graveyard.push(ar);
