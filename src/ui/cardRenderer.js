@@ -187,12 +187,62 @@ export function renderPlayableCard(state, playerIndex, cardInst, {
     btn.addEventListener('focus', () => onInspect(cardInst, playerIndex));
   }
   if (onContextInspect) {
+    let longPressTimer = null;
+    let longPressTriggered = false;
+    let startX = 0;
+    let startY = 0;
+
+    const clearLongPress = () => {
+      if (longPressTimer !== null) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    };
+
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.pointerType !== 'touch') return;
+      longPressTriggered = false;
+      startX = e.clientX;
+      startY = e.clientY;
+      clearLongPress();
+      longPressTimer = setTimeout(() => {
+        longPressTriggered = true;
+        longPressTimer = null;
+        if (onInspect) onInspect(cardInst, playerIndex);
+        onContextInspect(cardInst, playerIndex);
+      }, 480);
+    });
+
+    btn.addEventListener('pointermove', (e) => {
+      if (longPressTimer === null) return;
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) > 10) {
+        clearLongPress();
+      }
+    });
+
+    btn.addEventListener('pointerup', clearLongPress);
+    btn.addEventListener('pointercancel', clearLongPress);
+    btn.addEventListener('pointerleave', clearLongPress);
+
     btn.addEventListener('contextmenu', (e) => {
       e.preventDefault();
-      onContextInspect(cardInst, playerIndex);
+      if (!longPressTriggered) {
+        onContextInspect(cardInst, playerIndex);
+      }
     });
-  }
-  if (onClick) {
+
+    if (onClick) {
+      btn.addEventListener('click', (e) => {
+        if (longPressTriggered) {
+          e.preventDefault();
+          e.stopPropagation();
+          longPressTriggered = false;
+          return;
+        }
+        onClick(cardInst, playerIndex);
+      });
+    }
+  } else if (onClick) {
     btn.addEventListener('click', () => onClick(cardInst, playerIndex));
   }
   return btn;
